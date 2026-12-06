@@ -1,8 +1,8 @@
-// Project UI cards from tool results without reinterpreting query intent.
-// Never alter the model/tool messages.
+// Pairs assistant `tool_calls` with tool result messages and deduplicates `search_airports`
+// options by IATA code across the turn without mutating the saved transcript.
 export function toTurnEvents(messages) {
   const calls = new Map();
-  const airportCodes = new Set();
+  const seenAirports = new Set();
   const events = [];
   for (const message of messages) {
     for (const call of message.tool_calls ?? []) calls.set(call.id, call.function);
@@ -11,17 +11,13 @@ export function toTurnEvents(messages) {
     if (!call) continue;
     let result = JSON.parse(message.content);
     if (call.name === "search_airports" && result.ok) {
-      const airports = Array.isArray(result.data?.airports)
-        ? result.data.airports.filter((airport) => airport && typeof airport.iataCode === "string")
-        : [];
-      const unique = airports.filter((airport) => {
-        const code = airport.iataCode.toUpperCase();
-        if (airportCodes.has(code)) return false;
-        airportCodes.add(code);
+      const airports = (result.data?.airports ?? []).filter(({ iataCode }) => {
+        if (seenAirports.has(iataCode)) return false;
+        seenAirports.add(iataCode);
         return true;
       });
-      if (!unique.length) continue;
-      result = { ...result, data: { ...result.data, airports: unique } };
+      if (!airports.length) continue;
+      result = { ...result, data: { ...result.data, airports } };
     }
     events.push({ tool: call.name, result });
   }

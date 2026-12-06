@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from "node:util";
 import { serviceError } from "../errors.js";
 import Session from "../models/Session.js";
 import Turn from "../models/Turn.js";
-import { toTurnEvents } from "./turnEvents.js";
 
 function toIsoString(value) {
   return new Date(value).toISOString();
@@ -24,7 +23,7 @@ function toTurnResponse(turn) {
     sequence: turn.sequence,
     status: turn.status,
     messages: turn.messages,
-    view: { ...turn.view, events: toTurnEvents(turn.messages) },
+    view: turn.view,
     error: turn.error,
     createdAt: toIsoString(turn.createdAt),
     updatedAt: toIsoString(turn.updatedAt),
@@ -35,6 +34,7 @@ function sessionNotFound() {
   return serviceError("SESSION_NOT_FOUND", "Session was not found", 404);
 }
 
+// Idempotent for the owning user; returns 409 if the UUID belongs to another user or is being deleted.
 export async function createSession({ userId, sessionId }) {
   try {
     const session = await Session.create({ sessionId, user: userId });
@@ -65,6 +65,7 @@ export async function listSessionsForUser({ userId }) {
   return { sessions: sessions.map(toSessionSummary) };
 }
 
+// Refreshes `lastAccess` and returns the session summary with turns ordered by creation sequence.
 export async function getSessionForUser({ userId, sessionId }) {
   const session = await Session.findOneAndUpdate(
     { sessionId, user: userId, deleting: { $ne: true } },
@@ -108,6 +109,7 @@ function assertSameInput(turn, message) {
   }
 }
 
+// Allocates a monotonic sequence number and deduplicates concurrent/retried turn starts.
 export async function startTurn({ userId, sessionId, turnId, message }) {
   const session = await ownedSession(userId, sessionId);
   const filter = { session: session._id, turnId };
@@ -141,24 +143,29 @@ export async function startTurn({ userId, sessionId, turnId, message }) {
   return { turn: toTurnResponse(turn), alreadyExists };
 }
 
+// Atomically completes or fails a turn when `userMessage` matches; falls back to `findOne`
+// only to distinguish missing turns (404), input mismatches (409), and identical replays.
 export async function finishTurn({ userId, sessionId, turnId, status, messages, view, error }) {
   const session = await ownedSession(userId, sessionId);
   const filter = { session: session._id, turnId };
-  const existing = await Turn.findOne(filter).lean();
-  if (!existing) throw serviceError("TURN_NOT_FOUND", "Turn was not found", 404);
-  assertSameInput(existing, messages[0].content);
-  const result = { status, messages, view, error };
   let turn = await Turn.findOneAndUpdate(
-    { ...filter, status: { $ne: "completed" } },
-    { $set: result },
+    { ...filter, "view.userMessage": messages[0].content, status: { $ne: "completed" } },
+    { $set: { status, messages, view, error } },
     { returnDocument: "after", runValidators: true },
   ).lean();
   const alreadyCompleted = !turn;
   if (!turn) {
     turn = await Turn.findOne(filter).lean();
     if (!turn) throw serviceError("TURN_NOT_FOUND", "Turn was not found", 404);
-    // UI projections may change between deployments; replay identity is the saved transcript.
-    if (!Object.entries({ status, messages, error }).every(([key, value]) => isDeepStrictEqual(turn[key], value))) {
+    assertSameInput(turn, messages[0].content);
+    // Compare only raw { status, messages, error },
+    // ignoring derived `view` which may change across code updates.
+    if (
+      !isDeepStrictEqual(
+        { status: turn.status, messages: turn.messages, error: turn.error },
+        { status, messages, error },
+      )
+    ) {
       throw serviceError("TURN_ALREADY_COMPLETED", "A completed turn cannot be overwritten", 409);
     }
   }

@@ -4,7 +4,6 @@ import { serviceError } from "../errors.js";
 import Booking from "../models/Booking.js";
 import Flight from "../models/Flight.js";
 import SeatClaim from "../models/SeatClaim.js";
-import User from "../models/User.js";
 import { allocateSeats } from "./seatService.js";
 import {
   bookableFlightStatuses,
@@ -16,24 +15,18 @@ import {
 // Flights departing within this window can no longer be booked online.
 const BOOKING_CUTOFF_HOURS = 1;
 const BOOKING_CUTOFF_MS = BOOKING_CUTOFF_HOURS * 60 * 60 * 1000;
+const bookingFlightPopulate = { path: "flight", populate: flightPopulate };
 
-function bookingCutoffDeadline(now = new Date()) {
-  // return the cutoff deadline, which is one hour after the curret time,
-  // flights departured earlier than this date cannot be booked online.
-  return new Date(now.getTime() + BOOKING_CUTOFF_MS);
+function isBookableFlight(flight, now) {
+  return (
+    flight &&
+    bookableFlightStatuses.includes(flight.status) &&
+    new Date(flight.departureAt) > now
+  );
 }
 
-// True when a bookable flight exists but departs inside the booking cutoff.
-function isWithinBookingCutoff(flight, cutoff) {
-  if (!flight || !bookableFlightStatuses.includes(flight.status)) {
-    return false;
-  }
-  const departureAt = new Date(flight.departureAt);
-  const now = new Date(cutoff.getTime() - BOOKING_CUTOFF_MS);
-  return departureAt > now && departureAt <= cutoff;
-}
-
-function assertBookingWritesEnabled() {
+// Maintenance kill-switch: blocks booking mutations with 503 while keeping history readable.
+export function assertBookingWritesEnabled() {
   if (process.env.BOOKING_WRITES_PAUSED === "true") {
     throw serviceError(
       "BOOKING_WRITES_PAUSED",
@@ -43,7 +36,7 @@ function assertBookingWritesEnabled() {
   }
 }
 
-function toIsoString(value) {
+export function toIsoString(value) {
   return value ? new Date(value).toISOString() : null;
 }
 
@@ -64,9 +57,8 @@ function createPriceSnapshot(flight, seatCount) {
   };
 }
 
+// Public Booking DTO; omits internal `user`, `idempotencyKey`, and raw `priceSnapshot`.
 export function toBookingResponse(booking) {
-  const populatedFlight =
-    booking.flight && booking.flight.departureAt ? booking.flight : null;
   const cancellation =
     booking.status === "CANCELLED"
       ? {
@@ -78,7 +70,7 @@ export function toBookingResponse(booking) {
   return {
     id: booking._id.toString(),
     bookingReference: booking.bookingReference,
-    flight: populatedFlight ? toFlightResponse(populatedFlight) : null,
+    flight: booking.flight?.departureAt ? toFlightResponse(booking.flight) : null,
     seatCount: booking.seatCount,
     seatNumbers: booking.seatNumbers ?? [],
     pricing: toPricingResponse(booking.priceSnapshot),
@@ -91,6 +83,7 @@ export function toBookingResponse(booking) {
   };
 }
 
+// Ensures an idempotency key replay matches the original payload (manual seat order is ignored).
 function bookingMatchesRequest(booking, input) {
   return (
     booking.flight?.toString() === input.flightId &&
@@ -121,17 +114,8 @@ async function findExistingBooking(input, session = null) {
 
 async function loadBookingResponse(bookingId) {
   const booking = await Booking.findById(bookingId)
-    .populate({ path: "flight", populate: flightPopulate })
+    .populate(bookingFlightPopulate)
     .lean();
-
-  if (!booking) {
-    throw serviceError(
-      "BOOKING_CONSISTENCY_ERROR",
-      "Booking data could not be loaded",
-      500,
-    );
-  }
-
   return toBookingResponse(booking);
 }
 
@@ -139,17 +123,12 @@ function createBookingReference() {
   return `BK${randomUUID().replaceAll("-", "").slice(0, 12)}`.toUpperCase();
 }
 
-function logConsistencyFailure({ operation, bookingId, bookingReference, flightId }) {
+function consistencyError({ operation, bookingId, flightId }) {
   console.error("Booking consistency failure", {
     operation,
     bookingId: bookingId?.toString(),
-    bookingReference,
     flightId: flightId?.toString(),
   });
-}
-
-function consistencyError(context) {
-  logConsistencyFailure(context);
   return serviceError(
     "BOOKING_CONSISTENCY_ERROR",
     "Booking inventory is temporarily inconsistent and requires repair",
@@ -175,6 +154,7 @@ async function runBookingTransaction(work) {
   }
 }
 
+// Atomically decrements flight inventory, claims seats, and records the booking with a price snapshot.
 export async function createBooking(input) {
   assertBookingWritesEnabled();
   const bookingReference = createBookingReference();
@@ -189,16 +169,9 @@ export async function createBooking(input) {
         return { bookingId: existing._id, idempotentReplay: true };
       }
 
-      const userExists = await User.exists({
-        _id: input.userId,
-        status: "ACTIVE",
-      }).session(session);
-      if (!userExists) {
-        throw serviceError("USER_NOT_FOUND", "Active user was not found", 404);
-      }
-
       // Recheck the cutoff and departure on every retry; the guarded decrement prevents overselling.
-      const cutoff = bookingCutoffDeadline();
+      const now = new Date();
+      const cutoff = new Date(now.getTime() + BOOKING_CUTOFF_MS);
       const flight = await Flight.findOneAndUpdate(
         {
           _id: input.flightId,
@@ -217,7 +190,7 @@ export async function createBooking(input) {
           .select("status departureAt")
           .session(session)
           .lean();
-        if (isWithinBookingCutoff(candidate, cutoff)) {
+        if (isBookableFlight(candidate, now) && new Date(candidate.departureAt) <= cutoff) {
           throw serviceError(
             "BOOKING_CUTOFF_PASSED",
             `Online booking closes ${BOOKING_CUTOFF_HOURS} hour before departure`,
@@ -265,48 +238,35 @@ export async function createBooking(input) {
       // Concurrent requests can target different flights with the same key.
       // The unique (user, idempotencyKey) index chooses the winner.
       const existing = await findExistingBooking(input);
-      if (existing) {
-        assertIdempotentRequestMatches(existing, input);
-        return {
-          booking: await loadBookingResponse(existing._id),
-          idempotentReplay: true,
-        };
+      if (!existing) {
+        throw serviceError("SEAT_UNAVAILABLE", "One or more selected seats are already occupied", 409);
       }
-      throw serviceError("SEAT_UNAVAILABLE", "One or more selected seats are already occupied", 409);
-    }
-
-    if (error?.statusCode) {
+      assertIdempotentRequestMatches(existing, input);
+      result = { bookingId: existing._id, idempotentReplay: true };
+    } else if (error?.statusCode) {
       throw error;
+    } else {
+      console.error(
+        "Booking creation could not be confirmed",
+        {
+          errorName: error?.name,
+          errorCode: error?.code,
+          bookingReference,
+          flightId: input.flightId?.toString(),
+        },
+      );
+      throw serviceError(
+        "BOOKING_CREATION_FAILED",
+        "Booking could not be confirmed; retry with the same idempotency key",
+        500,
+      );
     }
-
-    console.error(
-      "Booking creation could not be confirmed",
-      {
-        errorName: error?.name,
-        errorCode: error?.code,
-        bookingReference,
-        flightId: input.flightId?.toString(),
-      },
-    );
-    throw serviceError(
-      "BOOKING_CREATION_FAILED",
-      "Booking could not be confirmed; retry with the same idempotency key",
-      500,
-    );
   }
 
   return {
     booking: await loadBookingResponse(result.bookingId),
     idempotentReplay: result.idempotentReplay,
   };
-}
-
-function isBookableFlight(flight, now) {
-  return (
-    flight &&
-    bookableFlightStatuses.includes(flight.status) &&
-    new Date(flight.departureAt) > now
-  );
 }
 
 export async function cancelBooking({ userId, bookingId }) {
@@ -337,13 +297,6 @@ export async function cancelBookingRecord(filter, cancellation) {
       const flight = await Flight.findById(booking.flight)
         .select("status departureAt totalSeats availableSeats")
         .session(session);
-      if (!flight) {
-        throw consistencyError({
-          operation: "CANCEL_FLIGHT_MISSING",
-          bookingId: booking._id,
-          flightId: booking.flight,
-        });
-      }
       if (!isBookableFlight(flight, cancelledAt)) {
         throw serviceError(
           "BOOKING_NOT_CANCELLABLE",
@@ -352,11 +305,8 @@ export async function cancelBookingRecord(filter, cancellation) {
         );
       }
 
-      const transition = await Booking.updateOne(
-        {
-          ...filter,
-          status: "CONFIRMED",
-        },
+      await Booking.updateOne(
+        { _id: booking._id },
         {
           $set: {
             status: "CANCELLED",
@@ -366,10 +316,6 @@ export async function cancelBookingRecord(filter, cancellation) {
         },
         { runValidators: true, session },
       );
-
-      if (transition.matchedCount !== 1) {
-        throw serviceError("BOOKING_NOT_CANCELLABLE", "Booking is not confirmed", 409);
-      }
 
       const released = await SeatClaim.deleteMany(
         { flightId: flight._id, seatNumber: { $in: booking.seatNumbers } },
@@ -382,11 +328,7 @@ export async function cancelBookingRecord(filter, cancellation) {
       const restoration = await Flight.updateOne(
         {
           _id: flight._id,
-          status: { $in: bookableFlightStatuses },
-          departureAt: { $gt: cancelledAt },
-          availableSeats: {
-            $lte: flight.totalSeats - booking.seatCount,
-          },
+          availableSeats: { $lte: flight.totalSeats - booking.seatCount },
         },
         { $inc: { availableSeats: booking.seatCount } },
         { session },
@@ -451,7 +393,8 @@ export async function cancelFlightBookings({ flight, actorId, reason }) {
   });
 }
 
-export async function listBookingsForUser({ userId, page = 1, limit = 20 }) {
+// Paginated booking history for the authenticated user, newest first.
+export async function listBookingsForUser({ userId, page, limit }) {
   const filter = { user: userId };
   const skip = (page - 1) * limit;
   const [bookings, totalItems] = await Promise.all([
@@ -459,7 +402,7 @@ export async function listBookingsForUser({ userId, page = 1, limit = 20 }) {
       .sort({ createdAt: -1, _id: -1 })
       .skip(skip)
       .limit(limit)
-      .populate({ path: "flight", populate: flightPopulate })
+      .populate(bookingFlightPopulate)
       .lean(),
     Booking.countDocuments(filter),
   ]);
@@ -475,12 +418,13 @@ export async function listBookingsForUser({ userId, page = 1, limit = 20 }) {
   };
 }
 
+// Scopes lookup by both `_id` and `user` so non-owned bookings return the same 404 as missing ones.
 export async function getBookingForUser({ userId, bookingId }) {
   const booking = await Booking.findOne({
     _id: bookingId,
     user: userId,
   })
-    .populate({ path: "flight", populate: flightPopulate })
+    .populate(bookingFlightPopulate)
     .lean();
   if (!booking) {
     throw serviceError("BOOKING_NOT_FOUND", "Booking was not found", 404);

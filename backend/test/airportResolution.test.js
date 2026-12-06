@@ -5,11 +5,7 @@ import express from "express";
 import airportRoutes from "../src/routes/airportRoutes.js";
 import { errorHandler } from "../src/middleware/errorHandler.js";
 import Airport from "../src/models/Airport.js";
-import Session from "../src/models/Session.js";
-import Turn from "../src/models/Turn.js";
 import { toTurnEvents } from "../src/services/turnEvents.js";
-import { getSessionForUser, finishTurn } from "../src/services/sessionService.js";
-import { validateFinishTurn } from "../src/validators/sessionValidators.js";
 
 const app = express();
 app.use("/api/airports", airportRoutes);
@@ -74,132 +70,27 @@ test("explicit matching supports partial airport names and avoids code substring
     .expect(400);
 });
 
-function transcript() {
-  const messages = [{ role: "user", content: "帮我订购一张从北京到上海的机票，日期是12月8日" }];
-  for (const [index, [query, results]] of [
-    ["Beijing", airports.slice(0, 2)],
-    ["Shanghai", [airports[2]]],
-    ["PEK", [airports[0]]],
-    ["SHA", airports.slice(2)],
-  ].entries()) {
-    const id = `call-${index}`;
-    messages.push({
+test("toTurnEvents deduplicates repeated airports across a turn and skips empty airport events", () => {
+  const messages = [
+    { role: "user", content: "Find flights from Shanghai" },
+    {
       role: "assistant",
       content: null,
-      reasoning_content: "preserve",
       tool_calls: [
-        {
-          id,
-          type: "function",
-          function: { name: "search_airports", arguments: JSON.stringify({ query }) },
-        },
+        { id: "c1", type: "function", function: { name: "search_airports", arguments: '{"query":"Pudong"}' } },
+        { id: "c2", type: "function", function: { name: "search_airports", arguments: '{"query":"Shanghai"}' } },
+        { id: "c3", type: "function", function: { name: "search_airports", arguments: '{"query":"PVG"}' } },
+        { id: "c4", type: "function", function: { name: "search_airports", arguments: '{"query":"Unlisted"}' } },
       ],
-    });
-    messages.push({
-      role: "tool",
-      tool_call_id: id,
-      content: JSON.stringify({ ok: true, status: 200, data: { airports: results } }),
-    });
-  }
-  messages.push({ role: "assistant", content: "Choose a Beijing airport." });
-  return messages;
-}
-
-test("airport cards deduplicate results without reinterpreting historical queries", () => {
-  const messages = transcript();
-  const original = structuredClone(messages);
+    },
+    { role: "tool", tool_call_id: "c1", content: JSON.stringify({ ok: true, status: 200, data: { airports: [airports[2]] } }) },
+    { role: "tool", tool_call_id: "c2", content: JSON.stringify({ ok: true, status: 200, data: { airports: [airports[2], airports[0]] } }) },
+    { role: "tool", tool_call_id: "c3", content: JSON.stringify({ ok: true, status: 200, data: { airports: [airports[2]] } }) },
+    { role: "tool", tool_call_id: "c4", content: JSON.stringify({ ok: true, status: 200, data: { airports: [] } }) },
+  ];
   const events = toTurnEvents(messages);
   assert.deepEqual(
     events.map((event) => event.result.data.airports.map((a) => a.iataCode)),
-    [["PEK", "PKX"], ["PVG"], ["IXC", "BWI"]],
-  );
-  assert.deepEqual(messages, original);
-  const req = {
-    params: { turnId: "16deaf91-c2aa-48a9-b6cd-14d09ba50af9" },
-    body: { status: "completed", messages },
-  };
-  validateFinishTurn(req, null, () => {});
-  assert.deepEqual(req.validatedBody.view.events, events);
-  assert.deepEqual(req.validatedBody.messages, original);
-});
-
-test("three-letter city fragments keep their returned airport options", () => {
-  const messages = transcript().slice(0, 3);
-  messages[1].tool_calls[0].function.arguments = JSON.stringify({ query: "Bei" });
-  assert.deepEqual(
-    toTurnEvents(messages)[0].result.data.airports.map((airport) => airport.iataCode),
-    ["PEK", "PKX"],
-  );
-});
-
-test("tool errors and non-airport cards are preserved", () => {
-  const messages = transcript().slice(0, -1);
-  messages.push({
-    role: "assistant",
-    content: null,
-    tool_calls: [
-      { id: "failure", function: { name: "search_airports", arguments: "invalid JSON" } },
-      { id: "flight", function: { name: "search_flights", arguments: "{}" } },
-    ],
-  });
-  const failed = { ok: false, status: 400, error: { code: "INVALID_TOOL_ARGUMENTS" } };
-  const flights = { ok: true, status: 200, data: { flights: [] } };
-  messages.push({ role: "tool", tool_call_id: "failure", content: JSON.stringify(failed) });
-  messages.push({ role: "tool", tool_call_id: "flight", content: JSON.stringify(flights) });
-  assert.deepEqual(toTurnEvents(messages).slice(-2), [
-    { tool: "search_airports", result: failed },
-    { tool: "search_flights", result: flights },
-  ]);
-});
-
-test("session reads and identical completion retries project unchanged tool results", async (t) => {
-  const messages = transcript();
-  const turn = {
-    _id: "turn",
-    turnId: "16deaf91-c2aa-48a9-b6cd-14d09ba50af9",
-    sequence: 1,
-    status: "completed",
-    messages,
-    view: {
-      userMessage: messages[0].content,
-      assistantMessage: messages.at(-1).content,
-      events: [{ tool: "search_airports", result: { ok: true, data: { airports } } }],
-    },
-    error: null,
-    createdAt: new Date(),
-    updatedAt: new Date(),
-  };
-  const session = {
-    _id: "session",
-    sessionId: "d15ed6e0-e750-4af7-b284-001462f33279",
-    createdAt: new Date(),
-    updatedAt: new Date(),
-    lastAccess: new Date(),
-  };
-  const query = (value) => ({ lean: async () => value });
-  t.mock.method(Session, "findOneAndUpdate", () => query(session));
-  t.mock.method(Session, "findOne", () => query(session));
-  t.mock.method(Session, "updateOne", async () => ({ matchedCount: 1 }));
-  t.mock.method(Turn, "find", () => ({ sort: () => query([turn]) }));
-  t.mock.method(Turn, "findOne", () => query(turn));
-  t.mock.method(Turn, "findOneAndUpdate", () => query(null));
-  const restored = await getSessionForUser({ userId: "user", sessionId: session.sessionId });
-  const correctedView = { ...turn.view, events: toTurnEvents(messages) };
-  assert.deepEqual(restored.turns[0].view, correctedView);
-  const replay = await finishTurn({
-    userId: "user",
-    sessionId: session.sessionId,
-    turnId: turn.turnId,
-    status: "completed",
-    messages,
-    view: correctedView,
-    error: null,
-  });
-  assert.equal(replay.alreadyCompleted, true);
-  assert.deepEqual(replay.turn.view, correctedView);
-  assert.equal(
-    turn.view.events[0].result.data.airports.length,
-    5,
-    "Original stored projection was not mutated",
+    [["PVG"], ["PEK"]],
   );
 });

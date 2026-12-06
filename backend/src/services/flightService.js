@@ -17,35 +17,25 @@ export const flightPopulate = [
   },
 ];
 
+// Converts a populated reference's `_id` to `id` and picks only public fields.
 function safeReference(document, fields) {
   if (!document) {
     return null;
   }
-
-  return fields.reduce(
-    (result, field) => {
-      result[field] = document[field];
-      return result;
-    },
-    { id: document._id.toString() },
-  );
+  return {
+    id: document._id.toString(),
+    ...Object.fromEntries(fields.map((field) => [field, document[field]])),
+  };
 }
 
+// Formats integer USD cents as a fixed two-decimal string (e.g. 38005 -> "380.05").
 export function formatUsdAmount(priceCents) {
-  if (!Number.isSafeInteger(priceCents) || priceCents < 1) {
-    throw serviceError(
-      "INVALID_FLIGHT_PRICE",
-      "Flight has an invalid stored price",
-      500,
-    );
-  }
-
-  const cents = BigInt(priceCents);
-  const dollars = cents / 100n;
-  const remainder = (cents % 100n).toString().padStart(2, "0");
+  const dollars = Math.floor(priceCents / 100);
+  const remainder = String(priceCents % 100).padStart(2, "0");
   return `${dollars}.${remainder}`;
 }
 
+// Maps a Flight document to its public DTO; flags whether live times differ from original schedule.
 export function toFlightResponse(flight) {
   const departureAt = new Date(flight.departureAt);
   const arrivalAt = new Date(flight.arrivalAt);
@@ -110,6 +100,8 @@ function toSearchMetadata(criteria, departureTimezone) {
   };
 }
 
+// Computes the contiguous UTC [start, end) window in the origin airport's local timezone,
+// clamping the start to `currentTime` so already-departed flights are excluded.
 export function getDepartureWindow(
   criteria,
   timezone,
@@ -130,52 +122,32 @@ export function getDepartureWindow(
     zone: timezone,
   }).startOf("day");
 
-  if (!localDayStart.isValid || !localLastDayStart.isValid) {
-    throw serviceError(
-      "INVALID_AIRPORT_TIMEZONE",
-      `Origin airport has an invalid timezone: ${timezone}`,
-      500,
-    );
-  }
+  const requestedStart =
+    criteria.departurePeriod === "AFTERNOON"
+      ? localDayStart.set({ hour: 12 })
+      : localDayStart;
+  const requestedEnd =
+    criteria.departurePeriod === "MORNING"
+      ? localLastDayStart.set({ hour: 12 })
+      : localLastDayStart.plus({ days: 1 });
 
-  const currentInstant = new Date(currentTime);
-  if (Number.isNaN(currentInstant.getTime())) {
-    throw serviceError(
-      "INVALID_CURRENT_TIME",
-      "Current time is invalid",
-      500,
-    );
-  }
-
-  const now = DateTime.fromJSDate(currentInstant, { zone: timezone });
-  const localNoon = localDayStart.set({ hour: 12 });
-  const localNextDayStart = localLastDayStart.plus({ days: 1 });
-
-  let requestedStart = localDayStart;
-  let requestedEnd = localNextDayStart;
-
-  if (criteria.departurePeriod === "MORNING") {
-    requestedEnd = localLastDayStart.set({ hour: 12 });
-  } else if (criteria.departurePeriod === "AFTERNOON") {
-    requestedStart = localNoon;
-  }
-
-  if (now.toMillis() >= requestedEnd.toMillis()) {
+  const now = DateTime.fromJSDate(currentTime, { zone: timezone });
+  if (now >= requestedEnd) {
     return {
-      start: currentInstant,
-      end: currentInstant,
+      start: currentTime,
+      end: currentTime,
     };
   }
 
-  const effectiveStart =
-    now.toMillis() > requestedStart.toMillis() ? now : requestedStart;
-
+  const effectiveStart = DateTime.max(now, requestedStart);
   return {
     start: effectiveStart.toUTC().toJSDate(),
     end: requestedEnd.toUTC().toJSDate(),
   };
 }
 
+// Resolves airport/airline codes, filters bookable flights within the local departure window,
+// and paginates with `_id` as a deterministic tie-breaker.
 export async function searchFlights(criteria) {
   const [airports, airline] = await Promise.all([
     Airport.find({
@@ -222,12 +194,7 @@ export async function searchFlights(criteria) {
     );
   }
 
-  const currentTime = new Date();
-  const departureWindow = getDepartureWindow(
-    criteria,
-    originAirport.timezone,
-    currentTime,
-  );
+  const departureWindow = getDepartureWindow(criteria, originAirport.timezone);
 
   const filter = {
     originAirport: originAirport._id,

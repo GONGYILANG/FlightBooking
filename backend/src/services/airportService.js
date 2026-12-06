@@ -1,5 +1,6 @@
 import Airport from "../models/Airport.js";
 
+// Escapes regex metacharacters so user input is matched literally.
 function escapeRegularExpression(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -23,6 +24,10 @@ export async function searchAirports({ query, limit, match = "fuzzy" }) {
     : query.split(/\s+/).map(escapeRegularExpression).join("\\s*");
   const containsQuery = new RegExp(match === "exact" ? `^${escapedQuery}$` : escapedQuery, "i");
   const prefixQuery = `^${escapedQuery}`;
+  const prefixBranch = (input, then) => ({
+    case: { $regexMatch: { input, regex: prefixQuery, options: "i" } },
+    then,
+  });
 
   const airports = await Airport.aggregate([
     {
@@ -34,51 +39,17 @@ export async function searchAirports({ query, limit, match = "fuzzy" }) {
         ],
       },
     },
+    // Rank priority: 0 exact IATA -> 1 IATA prefix -> 2 exact city -> 3 city prefix -> 4 name prefix -> 5 substring.
     {
       $addFields: {
         searchRank: {
           $switch: {
             branches: [
-              {
-                case: { $eq: ["$iataCode", query.toUpperCase()] },
-                then: 0,
-              },
-              {
-                case: {
-                  $regexMatch: {
-                    input: "$iataCode",
-                    regex: prefixQuery,
-                    options: "i",
-                  },
-                },
-                then: 1,
-              },
-              {
-                case: {
-                  $eq: [{ $toLower: "$cityName" }, query.toLowerCase()],
-                },
-                then: 2,
-              },
-              {
-                case: {
-                  $regexMatch: {
-                    input: "$cityName",
-                    regex: prefixQuery,
-                    options: "i",
-                  },
-                },
-                then: 3,
-              },
-              {
-                case: {
-                  $regexMatch: {
-                    input: "$name",
-                    regex: prefixQuery,
-                    options: "i",
-                  },
-                },
-                then: 4,
-              },
+              { case: { $eq: ["$iataCode", query.toUpperCase()] }, then: 0 },
+              prefixBranch("$iataCode", 1),
+              { case: { $eq: [{ $toLower: "$cityName" }, query.toLowerCase()] }, then: 2 },
+              prefixBranch("$cityName", 3),
+              prefixBranch("$name", 4),
             ],
             default: 5,
           },
