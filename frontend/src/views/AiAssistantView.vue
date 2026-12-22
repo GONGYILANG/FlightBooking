@@ -5,6 +5,7 @@ import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ConversationList from '../components/ConversationList.vue'
 import AppShell from '../components/AppShell.vue'
 import ChatEventCards from '../components/ChatEventCards.vue'
+import { errorMessage } from '../lib'
 import { useChatStore } from '../stores/chat'
 
 const chat = useChatStore()
@@ -47,8 +48,9 @@ function passengersFor(turnIndex: number) {
     const event = turns[index]?.view.events.find(
       (item) => item.tool === 'search_flights' && item.result.ok,
     )
-    const count = (event?.result.data?.search as { passengers: number } | undefined)?.passengers
-    if (count !== undefined) return count
+    if (event?.tool === 'search_flights' && event.result.data) {
+      return event.result.data.search.passengers
+    }
   }
   return 1
 }
@@ -58,7 +60,7 @@ async function clearSession() {
   try {
     await chat.clearCurrent()
   } catch (reason) {
-    error.value = (reason as Error).message
+    error.value = errorMessage(reason)
   }
 }
 

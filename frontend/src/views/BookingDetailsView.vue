@@ -14,7 +14,7 @@ import { ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AppShell from '../components/AppShell.vue'
 import { cancelBooking, getBooking } from '../api'
-import { formatFlightDate, formatMoney } from '../lib'
+import { errorMessage, formatFlightDate, formatMoney } from '../lib'
 import type { Booking } from '../types'
 
 const route = useRoute()
@@ -25,7 +25,7 @@ const cancelling = ref(false)
 const error = ref('')
 const cancelError = ref('')
 const reload = ref(0)
-const notice = ref(route.query.created === '1' ? 'Booking confirmed.' : '')
+const notice = ref('')
 
 watch(
   [() => route.params.bookingId, reload],
@@ -42,7 +42,7 @@ watch(
       const result = await getBooking(String(route.params.bookingId), controller.signal)
       if (!controller.signal.aborted) booking.value = result.booking
     } catch (reason) {
-      if (!controller.signal.aborted) error.value = (reason as Error).message
+      if (!controller.signal.aborted) error.value = errorMessage(reason)
     } finally {
       if (!controller.signal.aborted) loading.value = false
     }
@@ -62,7 +62,7 @@ async function confirmCancel() {
       : 'Booking cancelled.'
     dialogOpen.value = false
   } catch (reason) {
-    cancelError.value = (reason as Error).message
+    cancelError.value = errorMessage(reason)
   } finally {
     cancelling.value = false
   }
@@ -75,7 +75,7 @@ async function confirmCancel() {
       <p class="mb-4 text-slate-500">Loading booking…</p>
       <ElSkeleton :rows="5" animated />
     </div>
-    <div v-else-if="error && !booking" class="grid gap-4">
+    <div v-else-if="error" class="grid gap-4">
       <ElAlert :title="error" type="error" :closable="false" role="alert" />
       <ElButton class="justify-self-start" @click="reload++">Try again</ElButton>
     </div>

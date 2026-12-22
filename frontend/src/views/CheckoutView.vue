@@ -23,10 +23,9 @@ import AppShell from '../components/AppShell.vue'
 import { ApiError, createBooking, getFlight, getFlightSeats } from '../api'
 import { seatRows, toggleSeat } from '../checkout'
 import {
-  amountToCents,
   bookingAttempt,
   boundedInteger,
-  centsToAmount,
+  errorMessage,
   formatFlightDate,
   formatMoney,
   isBookable,
@@ -53,7 +52,6 @@ const reload = ref(0)
 const pending = ref<PendingBooking | null>(null)
 const heading = ref<HTMLElement | null>(null)
 let generation = 0
-let active = true
 
 const retrying = computed(
   () =>
@@ -70,43 +68,23 @@ const headers = computed(() => {
   const columns = seatMap.value?.layout.columns ?? []
   return [...columns.slice(0, 3), '', ...columns.slice(3)]
 })
-const total = computed(() =>
-  centsToAmount(amountToCents(flight.value?.price.amount ?? '0.00') * passengers.value),
-)
 const validSelection = computed(() => selected.value.length === passengers.value)
 const canPay = computed(() => retrying.value || (validSelection.value && available.value))
 
 function readPending(): PendingBooking | null {
   try {
     const value = JSON.parse(sessionStorage.getItem(PENDING_KEY) ?? 'null')
-    if (
-      typeof value?.flightId === 'string' &&
-      Number.isInteger(value.seatCount) &&
-      value.seatCount >= 1 &&
-      value.seatCount <= 9 &&
-      (value.seatNumbers === undefined || (
-        Array.isArray(value.seatNumbers) &&
-        value.seatNumbers.length === value.seatCount &&
-        new Set(value.seatNumbers).size === value.seatCount &&
-        value.seatNumbers.every((seat: unknown) => typeof seat === 'string' && /^[1-9]\d*[A-F]$/.test(seat))
-      )) &&
-      typeof value.idempotencyKey === 'string' &&
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
-        value.idempotencyKey,
-      )
-    )
-      return value
+    return value?.flightId && value?.idempotencyKey ? value : null
   } catch {
-    /* A malformed local draft cannot be reused. */
+    return null
   }
-  return null
 }
 
 watch(stage, async () => {
   await nextTick()
-  if (!active) return
+  if (!heading.value) return
   window.scrollTo({ top: 0, behavior: 'auto' })
-  heading.value?.focus({ preventScroll: true })
+  heading.value.focus({ preventScroll: true })
 })
 
 watch(
@@ -133,12 +111,12 @@ watch(
       if (controller.signal.aborted) return
       flight.value = result.flight
       seatMap.value = map
-      if (retrying.value) {
-        selected.value = [...(pending.value?.seatNumbers ?? [])]
+      if (retrying.value && pending.value) {
+        selected.value = [...pending.value.seatNumbers]
         stage.value = 'payment'
       }
     } catch (reason) {
-      if (!controller.signal.aborted) error.value = (reason as Error).message
+      if (!controller.signal.aborted) error.value = errorMessage(reason)
     } finally {
       if (!controller.signal.aborted) loading.value = false
     }
@@ -167,29 +145,21 @@ async function pay() {
     const result = await createBooking(
       attempt.flightId, attempt.seatCount, attempt.idempotencyKey, attempt.seatNumbers,
     )
-    if (!active || scope !== generation || owner !== auth.user?.id) return
-    const failure = await router.replace({ path: '/trips', query: { created: result.data.booking.id } })
-    if (
-      !failure &&
-      owner === auth.user?.id &&
-      readPending()?.idempotencyKey === attempt.idempotencyKey
-    ) {
-      sessionStorage.removeItem(PENDING_KEY)
-    }
+    if (scope !== generation || owner !== auth.user?.id) return
+    sessionStorage.removeItem(PENDING_KEY)
+    await router.replace({ path: '/trips', query: { created: result.data.booking.id } })
   } catch (reason) {
-    if (!active || scope !== generation || owner !== auth.user?.id) return
+    if (scope !== generation || owner !== auth.user?.id) return
     if (reason instanceof ApiError && reason.status === 409 &&
       ['SEAT_UNAVAILABLE', 'FLIGHT_NOT_FOUND_OR_SOLD_OUT'].includes(reason.code)) {
-      if (readPending()?.idempotencyKey === attempt.idempotencyKey) {
-        sessionStorage.removeItem(PENDING_KEY)
-      }
+      sessionStorage.removeItem(PENDING_KEY)
       pending.value = null
       seatConflict.value = reason.code === 'SEAT_UNAVAILABLE'
         ? 'Someone booked one of your selected seats. Please choose again.'
         : 'Availability changed. Please check the updated seat map.'
       reload.value++
     } else {
-      paymentError.value = (reason as Error).message
+      paymentError.value = errorMessage(reason)
     }
   } finally {
     if (scope === generation) submitting.value = false
@@ -197,7 +167,6 @@ async function pay() {
 }
 
 onBeforeUnmount(() => {
-  active = false
   generation++
 })
 </script>
@@ -300,7 +269,6 @@ onBeforeUnmount(() => {
                     :disabled="
                       !available ||
                       !seat.available ||
-                      stage !== 'seats' ||
                       (!selected.includes(seat.id) && selected.length >= passengers)
                     "
                     :aria-label="`Seat ${seat.id}${!seat.available ? ', unavailable' : ''}`"
@@ -384,7 +352,9 @@ onBeforeUnmount(() => {
           </div>
           <div class="mb-6 flex justify-between gap-3 text-lg font-semibold">
             <span>Total</span>
-            <span class="text-blue-700">{{ formatMoney(total, flight.price.currency) }}</span>
+            <span class="text-blue-700">
+              {{ formatMoney(flight.price.amount, flight.price.currency, passengers) }}
+            </span>
           </div>
           <ElAlert
             v-if="paymentError"
@@ -405,7 +375,7 @@ onBeforeUnmount(() => {
             </ElButton>
             <ElButton class="m-0!" @click="router.back()">Cancel</ElButton>
           </div>
-          <ElForm v-else-if="stage === 'payment'" class="grid gap-3" @submit.prevent="pay">
+          <ElForm v-else class="grid gap-3" @submit.prevent="pay">
             <ElButton
               type="primary"
               native-type="submit"
@@ -437,7 +407,7 @@ onBeforeUnmount(() => {
         <div class="min-w-0 text-xs text-slate-500" role="status">
           <p>{{ selected.length }} / {{ passengers }} seats selected</p>
           <strong class="mt-1 block text-sm text-blue-700">
-            {{ formatMoney(total, flight.price.currency) }}
+            {{ formatMoney(flight.price.amount, flight.price.currency, passengers) }}
           </strong>
         </div>
         <ElButton

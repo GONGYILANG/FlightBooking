@@ -1,10 +1,20 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { ApiError, deleteChat, getChatSession, listChatSessions, sendChat } from '../api.ts'
-import type { ChatConversation, ChatSession } from '../types'
+import { errorMessage } from '../lib.ts'
+import type { ChatSession, ChatTurn } from '../types'
+
+interface ChatConversation {
+  id: string
+  title: string
+  turns: ChatTurn[]
+  updatedAt: number
+  persisted: boolean
+  loaded: boolean
+  loadError: string
+}
 
 export const useChatStore = defineStore('chat', () => {
-  // Share conversation data and request state between the sidebar and chat window.
   const conversations = ref<ChatConversation[]>([])
   const currentId = ref('')
   const sending = ref(false)
@@ -13,35 +23,37 @@ export const useChatStore = defineStore('chat', () => {
   const loadingHistory = ref(false)
   const listError = ref('')
   const initialized = ref(false)
-  // Resolve the selected conversation from the shared list.
+
   const current = computed(
     () => conversations.value.find((item) => item.id === currentId.value) ?? null,
   )
-  // Prevent conflicting actions while a message is being sent or a session is being deleted.
   const busy = computed(() => sending.value || deleting.value)
-  // Allow new messages only after history is loaded and no turn has an unresolved outcome.
-  const canSend = computed(() =>
+  const ready = computed(() =>
     Boolean(
-      current.value?.loaded &&
+      current.value &&
       !current.value.loadError &&
       !busy.value &&
       !loadingSessions.value &&
-      !loadingHistory.value &&
+      !loadingHistory.value,
+    ),
+  )
+  const canSend = computed(() =>
+    Boolean(
+      ready.value &&
+      current.value?.loaded &&
       !current.value.turns.some((turn) => turn.status === 'pending'),
     ),
   )
+
   // clearAll() advances this counter so responses from an earlier login are ignored.
   let generation = 0
   let listController: AbortController | undefined
   let historyController: AbortController | undefined
 
   function createConversation() {
-    // Select an existing empty draft or create one with a new UUID.
-    // This is local only; send() triggers server persistence with the first message.
     if (busy.value || loadingSessions.value || !initialized.value) return
     historyController?.abort()
     loadingHistory.value = false
-    // Find an existing draft with no turns and not persisted, or create a new one.
     let conversation = conversations.value.find((item) => !item.persisted && !item.turns.length)
     if (!conversation) {
       conversation = {
@@ -60,7 +72,6 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function applySession(conversation: ChatConversation, session: ChatSession) {
-    // Synchronize the title, timestamps, and ordered turns with the server response.
     // Preserve an unacknowledged local request so retry keeps the original requestId.
     const unconfirmed = conversation.turns.filter(
       (turn) =>
@@ -76,7 +87,6 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   async function select(id: string) {
-    // Switch conversations and fetch saved history; local drafts need no request.
     if (busy.value) return
     const conversation = conversations.value.find((item) => item.id === id)
     if (!conversation) return
@@ -89,25 +99,20 @@ export const useChatStore = defineStore('chat', () => {
     if (!conversation.persisted) return
     try {
       const { session } = await getChatSession(id, controller.signal)
-      // Ignore replies after logout, cancellation, or selection of another conversation.
-      if (controller.signal.aborted || currentId.value !== id) return
+      if (controller.signal.aborted) return
       applySession(conversation, session)
     } catch (reason) {
-      if (controller.signal.aborted || currentId.value !== id) return
-      conversation.loadError = (reason as Error).message
+      if (controller.signal.aborted) return
+      conversation.loadError = errorMessage(reason)
     } finally {
-      if (!controller.signal.aborted && currentId.value === id) {
-        loadingHistory.value = false
-      }
+      if (!controller.signal.aborted) loadingHistory.value = false
     }
   }
 
   async function loadSessions() {
-    // Refresh sidebar summaries while preserving local drafts and already loaded turns.
     listController?.abort()
     const controller = new AbortController()
     listController = controller
-    const scope = generation
     loadingSessions.value = true
     listError.value = ''
     try {
@@ -119,7 +124,6 @@ export const useChatStore = defineStore('chat', () => {
       conversations.value = [
         ...drafts,
         ...summaries.map((summary) => {
-          // Reuse existing conversation objects so a summary refresh does not erase history.
           const existing = conversations.value.find((item) => item.id === summary.sessionId)
           return Object.assign(existing ?? { turns: [], loaded: false, loadError: '' }, {
             id: summary.sessionId,
@@ -132,16 +136,14 @@ export const useChatStore = defineStore('chat', () => {
       initialized.value = true
       return true
     } catch (reason) {
-      if (scope === generation && !controller.signal.aborted)
-        listError.value = (reason as Error).message
+      if (!controller.signal.aborted) listError.value = errorMessage(reason)
       return false
     } finally {
-      if (scope === generation && !controller.signal.aborted) loadingSessions.value = false
+      if (!controller.signal.aborted) loadingSessions.value = false
     }
   }
 
   async function initialize() {
-    // Load or refresh the sidebar, then restore the selected session or open an empty draft.
     if (busy.value) return
     sessionStorage.removeItem('flight-booking-chat')
     sessionStorage.removeItem('flight-booking-chat-active')
@@ -154,42 +156,32 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function canRetry(turnId: string) {
-    // Retry only the latest failed or locally unconfirmed turn when no other work blocks it.
-    // A server-confirmed pending turn must be refreshed rather than executed again.
     const turn = current.value?.turns.at(-1)
     return Boolean(
+      ready.value &&
       turn?.turnId === turnId &&
-      !busy.value &&
-      !loadingHistory.value &&
-      !loadingSessions.value &&
-      !current.value?.loadError &&
       (turn.status === 'failed' || turn.delivery === 'unconfirmed') &&
       !current.value?.turns.some((item) => item.turnId !== turnId && item.status === 'pending'),
     )
   }
 
   async function send(text: string, retryRequestId?: string) {
-    // Display the outgoing message, submit it through the middle layer, then reload saved state.
     const conversation = current.value
     const content = text.trim()
     if (!conversation || !content || (retryRequestId ? !canRetry(retryRequestId) : !canSend.value))
       return
     const scope = generation
-    // Reuse the original ID on retries to preserve backend idempotency.
     const requestId = retryRequestId ?? crypto.randomUUID()
     let turn = conversation.turns.find((item) => item.turnId === requestId)
-    if (turn && turn.view.userMessage !== content) return
     if (!turn) {
-      // Show the user's message immediately; the server will assign its sequence later.
-      turn = {
+      conversation.turns.push({
         turnId: requestId,
         status: 'pending',
         error: null,
         view: { userMessage: content, assistantMessage: null, events: [] },
-      }
-      conversation.turns.push(turn)
+      })
       // Read through the reactive array so later mutations update the Vue interface.
-      turn = conversation.turns[conversation.turns.length - 1]!
+      turn = conversation.turns.at(-1)!
     }
     turn.delivery = 'sending'
     turn.error = null
@@ -206,10 +198,9 @@ export const useChatStore = defineStore('chat', () => {
       conversation.persisted = true
       saved = true
     } catch (reason) {
-      // A failed HTTP request does not prove the server failed to save or execute this turn.
       turn.status = 'pending'
       turn.delivery = 'unconfirmed'
-      turn.error = (reason as Error).message
+      turn.error = errorMessage(reason)
     } finally {
       if (scope === generation) {
         // A lost POST response may still have saved a completed/failed Turn.
@@ -227,7 +218,6 @@ export const useChatStore = defineStore('chat', () => {
           }
         }
         if (scope === generation) {
-          // Refresh the backend title/order, keeping a draft when the start was never saved.
           await loadSessions()
           if (scope === generation) sending.value = false
         }
@@ -236,14 +226,11 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   async function retry(turnId: string) {
-    // Resend the original user text and request ID through the normal send flow.
     const turn = current.value?.turns.find((item) => item.turnId === turnId)
-    if (turn && canRetry(turnId)) await send(turn.view.userMessage, turnId)
+    if (turn) await send(turn.view.userMessage, turnId)
   }
 
   async function clearCurrent() {
-    // Delete the selected session before removing it locally, then open another conversation.
-    // An untouched local draft can be removed without contacting the server.
     if (busy.value || loadingSessions.value || loadingHistory.value) return
     const conversation = current.value
     if (!conversation) return
@@ -265,8 +252,6 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function clearAll() {
-    // Reset frontend state on logout/account changes without deleting saved server sessions.
-    // Cancel reads and invalidate all outstanding callbacks, including message submissions.
     generation++
     listController?.abort()
     historyController?.abort()
@@ -278,7 +263,6 @@ export const useChatStore = defineStore('chat', () => {
     loadingHistory.value = false
     listError.value = ''
     initialized.value = false
-    // Discard legacy browser-only histories, including those from a previous account.
     sessionStorage.removeItem('flight-booking-chat')
     sessionStorage.removeItem('flight-booking-chat-active')
   }

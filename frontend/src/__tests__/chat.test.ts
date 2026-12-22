@@ -12,7 +12,18 @@ const events = [
     result: {
       ok: true,
       status: 200,
-      data: { airports: [{ id: 'airport', iataCode: 'PEK', name: 'Beijing' }] },
+      data: {
+        airports: [
+          {
+            id: 'airport',
+            iataCode: 'PEK',
+            name: 'Beijing',
+            cityName: 'Beijing',
+            countryCode: 'CN',
+            timezone: 'Asia/Shanghai',
+          },
+        ],
+      },
     },
   },
 ]
@@ -31,7 +42,6 @@ function session(id: string, turns = [savedTurn()]): ChatSession {
   return {
     sessionId: id,
     title: `Conversation ${id}`,
-    createdAt: date,
     updatedAt: date,
     lastAccess: date,
     turns,
@@ -67,7 +77,6 @@ class Server {
           sessions: [...this.sessions.values()].map((item) => ({
             sessionId: item.sessionId,
             title: item.title,
-            createdAt: item.createdAt,
             updatedAt: item.updatedAt,
             lastAccess: item.lastAccess,
           })),

@@ -5,6 +5,7 @@ import { ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { ApiError } from '../api'
+import { errorMessage } from '../lib'
 
 const auth = useAuthStore()
 const props = defineProps<{ register?: boolean }>()
@@ -40,7 +41,7 @@ async function submit() {
     error.value =
       reason instanceof ApiError
         ? (reason.fields[0]?.message ?? reason.message)
-        : (reason as Error).message
+        : errorMessage(reason)
   } finally {
     loading.value = false
   }

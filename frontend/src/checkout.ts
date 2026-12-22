@@ -1,6 +1,6 @@
 import type { FlightSeats } from './types'
 
-export interface Seat {
+interface Seat {
   id: string
   available: boolean
 }

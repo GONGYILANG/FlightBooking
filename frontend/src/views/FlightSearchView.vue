@@ -24,7 +24,7 @@ import { useRoute, useRouter } from 'vue-router'
 import AirportPicker from '../components/AirportPicker.vue'
 import AppShell from '../components/AppShell.vue'
 import { searchAirports } from '../api'
-import { boundedInteger, formatShortDate, isCalendarDate, toSearchParams, today } from '../lib'
+import { boundedInteger, formatShortDate, isCalendarDate, today } from '../lib'
 import type { Airport } from '../types'
 
 interface RecentSearch {
@@ -48,7 +48,7 @@ const calendarIcon = { render: () => h(CalendarDays, { size: 16 }) }
 
 onMounted(async () => {
   try {
-    const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null') as RecentSearch | null
+    const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null')
     if (
       saved?.origin?.iataCode &&
       saved.destination?.iataCode &&
@@ -90,36 +90,35 @@ function swap() {
 }
 
 function openResults(value?: RecentSearch) {
-  const search = value ?? {
-    origin: origin.value,
-    destination: destination.value,
-    departureDate: departureDate.value,
-    passengers: passengers.value,
-  }
-  if (!search.origin || !search.destination) {
+  const from = value ? value.origin : origin.value
+  const to = value ? value.destination : destination.value
+  const date = value ? value.departureDate : departureDate.value
+  const count = value ? value.passengers : passengers.value
+  if (!from || !to) {
     error.value = 'Select both an origin and a destination airport.'
     return
   }
-  if (search.origin.cityName === search.destination.cityName) {
+  if (from.cityName === to.cityName) {
     error.value = 'Origin and destination cities must be different.'
     return
   }
-  if (!isCalendarDate(search.departureDate) || search.departureDate < today()) {
+  if (!isCalendarDate(date) || date < today()) {
     error.value = 'Choose today or a later departure date.'
     return
   }
-  const saved = search as RecentSearch
+  const saved: RecentSearch = { origin: from, destination: to, departureDate: date, passengers: count }
   localStorage.setItem(KEY, JSON.stringify(saved))
   recent.value = saved
   error.value = ''
-  const params = toSearchParams({
-    origin: saved.origin.iataCode,
-    destination: saved.destination.iataCode,
-    departureDate: saved.departureDate,
-    passengers: saved.passengers,
-    sortBy: 'price',
+  void router.push({
+    path: '/flights/results',
+    query: {
+      origin: from.iataCode,
+      destination: to.iataCode,
+      departureDate: date,
+      passengers: count,
+    },
   })
-  void router.push({ path: '/flights/results', query: Object.fromEntries(params) })
 }
 </script>
 

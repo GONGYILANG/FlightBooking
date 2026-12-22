@@ -3,7 +3,6 @@ import type {
   Booking,
   ChatEvent,
   ChatSession,
-  ChatSessionSummary,
   Flight,
   FlightRangeSearchParams,
   FlightSearchParams,
@@ -75,7 +74,7 @@ export async function requestBody<T>(path: string, init: RequestInit = {}, authe
       error.details?.fields ?? [],
     )
   }
-  return body as T
+  return body
 }
 
 export async function request<T>(path: string, init: RequestInit = {}, authenticated = false): Promise<T> {
@@ -88,14 +87,14 @@ export function getHealth() {
 }
 
 export function login(email: string, password: string) {
-  return request<{ user: User; accessToken: string; expiresIn: string }>(
+  return request<{ user: User; accessToken: string }>(
     '/api/auth/login',
     { method: 'POST', body: JSON.stringify({ email, password }) },
   )
 }
 
 export function register(displayName: string, email: string, password: string) {
-  return request<{ user: User; accessToken: string; expiresIn: string }>(
+  return request<{ user: User; accessToken: string }>(
     '/api/auth/register',
     { method: 'POST', body: JSON.stringify({ displayName, email, password }) },
   )
@@ -122,11 +121,9 @@ export function searchAirports(value: string, limit = 10, signal?: AbortSignal) 
 
 export function searchFlights(
   values: FlightSearchParams | FlightRangeSearchParams,
-  signal?: AbortSignal
+  signal?: AbortSignal,
 ) {
-  return request<FlightSearchResult>(
-    `/api/flights/search?${toQueryParams({ ...values })}`, { signal },
-  )
+  return request<FlightSearchResult>(`/api/flights/search?${toQueryParams(values)}`, { signal })
 }
 
 export function getFlight(flightId: string, signal?: AbortSignal) {
@@ -194,7 +191,7 @@ export function sendChat(message: string, sessionId: string, requestId: string) 
 }
 
 export function listChatSessions(signal?: AbortSignal) {
-  return request<{ sessions: ChatSessionSummary[] }>(
+  return request<{ sessions: Array<Omit<ChatSession, 'turns'>> }>(
     '/chat-api/chat/sessions',
     { signal },
     true,

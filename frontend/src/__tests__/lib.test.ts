@@ -2,25 +2,24 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
-  amountToCents,
   bookingAttempt,
   boundedInteger,
-  centsToAmount,
+  errorMessage,
+  formatMoney,
   formatShortDate,
   formatTime,
   isBookable,
   isCalendarDate,
   shiftDate,
+  today,
   toQueryParams,
-  toSearchParams,
 } from '../lib.ts'
 import type { Flight } from '../types.ts'
 
-test('money is calculated in integer cents', () => {
-  assert.equal(amountToCents('380.00') * 2, 76000)
-  assert.equal(amountToCents('0.29'), 29)
-  assert.equal(amountToCents('123.45'), 12345)
-  assert.equal(centsToAmount(76000), '760.00')
+test('money formatting supports integer-cent multiplication for multiple passengers', () => {
+  assert.equal(formatMoney('380.00', 'USD', 2), 'USD\u00A0760.00')
+  assert.equal(formatMoney('0.29', 'USD', 3), 'USD\u00A00.87')
+  assert.equal(formatMoney('123.45', 'USD'), 'USD\u00A0123.45')
 })
 
 test('airport-local time formatting uses the supplied timezone', () => {
@@ -28,6 +27,7 @@ test('airport-local time formatting uses the supplied timezone', () => {
 })
 
 test('URL input is normalized and flight state controls availability', () => {
+  assert.equal(isCalendarDate(today()), true)
   assert.equal(isCalendarDate('2026-02-29'), false)
   assert.equal(isCalendarDate('2028-02-29'), true)
   assert.equal(formatShortDate('2026-99-99'), 'Select a date')
@@ -46,18 +46,9 @@ test('URL input is normalized and flight state controls availability', () => {
   assert.equal(isBookable(flight, 2, Date.parse(flight.departureAt)), false)
 })
 
-test('search query preserves the backend field names', () => {
-  const params = toSearchParams({
-    origin: 'PEK',
-    destination: 'HKG',
-    departureDate: '2026-12-08',
-    passengers: 2,
-    departurePeriod: 'MORNING',
-    sortBy: 'price',
-    sortOrder: 'asc',
-  })
-  assert.equal(params.get('departurePeriod'), 'MORNING')
-  assert.equal(params.get('sortBy'), 'price')
+test('errorMessage extracts Error messages and stringifies non-Error values', () => {
+  assert.equal(errorMessage(new Error('Boom')), 'Boom')
+  assert.equal(errorMessage('plain error'), 'plain error')
 })
 
 test('shared query encoding preserves values and omits unused filters', () => {
@@ -67,6 +58,7 @@ test('shared query encoding preserves values and omits unused filters', () => {
     page: 0,
     airlineCode: '',
     departurePeriod: undefined,
+    extra: null,
   })
   assert.equal(params.toString(), 'q=Hong+Kong+%26+Macau&limit=20&page=0')
   assert.equal(new URLSearchParams(params.toString()).get('q'), 'Hong Kong & Macau')

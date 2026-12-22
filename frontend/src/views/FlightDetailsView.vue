@@ -13,14 +13,13 @@ import {
 } from 'element-plus'
 import { ArrowLeft, ChevronDown, LoaderCircle } from 'lucide-vue-next'
 import FlightItinerary from '../components/FlightItinerary.vue'
-import { computed, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppShell from '../components/AppShell.vue'
 import { getFlight } from '../api'
 import {
-  amountToCents,
   boundedInteger,
-  centsToAmount,
+  errorMessage,
   formatFlightDate,
   formatMoney,
   formatTime,
@@ -31,17 +30,12 @@ import type { Flight } from '../types'
 const route = useRoute()
 const router = useRouter()
 const flight = ref<Flight | null>(null)
-const passengers = ref(boundedInteger(route.query.passengers, 1, 9))
+const passengers = ref(1)
 const loading = ref(true)
 const booking = ref(false)
 const error = ref('')
 const bookingError = ref('')
 const reload = ref(0)
-
-const totalAmount = computed(() => {
-  if (!flight.value) return '0.00'
-  return centsToAmount(amountToCents(flight.value.price.amount) * passengers.value)
-})
 
 watch(
   [() => route.params.flightId, reload],
@@ -57,7 +51,7 @@ watch(
       const result = await getFlight(String(route.params.flightId), controller.signal)
       if (!controller.signal.aborted) flight.value = result.flight
     } catch (reason) {
-      if (!controller.signal.aborted) error.value = (reason as Error).message
+      if (!controller.signal.aborted) error.value = errorMessage(reason)
     } finally {
       if (!controller.signal.aborted) loading.value = false
     }
@@ -75,7 +69,7 @@ async function confirmBooking() {
       query: { passengers: passengers.value },
     })
   } catch (reason) {
-    bookingError.value = (reason as Error).message
+    bookingError.value = errorMessage(reason)
   } finally {
     booking.value = false
   }
@@ -161,12 +155,12 @@ async function confirmBooking() {
             <span>{{ passengers }} travelers ×
               {{ formatMoney(flight.price.amount, flight.price.currency) }}
             </span>
-            <span>{{ formatMoney(totalAmount, flight.price.currency) }}</span>
+            <span>{{ formatMoney(flight.price.amount, flight.price.currency, passengers) }}</span>
           </div>
           <div class="my-6 flex justify-between gap-3 text-lg font-semibold">
             <span>Total</span>
             <span class="text-blue-700">
-              {{ formatMoney(totalAmount, flight.price.currency) }}
+              {{ formatMoney(flight.price.amount, flight.price.currency, passengers) }}
             </span>
           </div>
           <ElAlert

@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { ElAlert, ElButton, ElPagination } from 'element-plus'
 import { searchFlights } from '../api'
+import { errorMessage } from '../lib'
 import type { Flight, FlightSearchResult } from '../types'
 import FlightTable from './FlightTable.vue'
 
@@ -35,25 +36,13 @@ async function loadPage(page: number) {
   requestedPage = page
   loading.value = true
   error.value = ''
-  const search = props.result.search
+  const params = { ...props.result.search, page, limit: props.result.pagination.limit }
+  Reflect.deleteProperty(params, 'departureTimezone')
   try {
-    const next = await searchFlights({
-      origin: search.origin,
-      destination: search.destination,
-      ...('departureDate' in search
-        ? { departureDate: search.departureDate }
-        : { departureDateFrom: search.departureDateFrom, departureDateTo: search.departureDateTo }),
-      passengers: search.passengers,
-      departurePeriod: search.departurePeriod ?? undefined,
-      airlineCode: search.airlineCode ?? undefined,
-      sortBy: search.sortBy,
-      sortOrder: search.sortOrder,
-      page,
-      limit: props.result.pagination.limit,
-    }, request.signal)
+    const next = await searchFlights(params, request.signal)
     if (!request.signal.aborted) result.value = next
   } catch (reason) {
-    if (!request.signal.aborted) error.value = (reason as Error).message
+    if (!request.signal.aborted) error.value = errorMessage(reason)
   } finally {
     if (!request.signal.aborted) loading.value = false
   }

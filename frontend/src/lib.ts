@@ -1,28 +1,23 @@
-import type { Flight, FlightSearchParams } from './types'
+import type { Flight } from './types'
 
 export interface PendingBooking {
   flightId: string
   seatCount: number
   idempotencyKey: string
-  seatNumbers?: string[]
+  seatNumbers: string[]
 }
 
-// Amounts come from the backend DTO as "123.45" strings; the API contract guarantees the format.
-export function amountToCents(amount: string): number {
-  const [whole, fraction] = amount.split('.')
-  return Number(whole) * 100 + Number(fraction)
+export function errorMessage(reason: unknown): string {
+  return reason instanceof Error ? reason.message : String(reason)
 }
 
-export function centsToAmount(cents: number): string {
-  return (cents / 100).toFixed(2)
-}
-
-export function formatMoney(amount: string, currency = 'USD'): string {
+export function formatMoney(amount: string, currency = 'USD', count = 1): string {
+  const cents = Math.round(Number(amount) * 100) * count
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
     currency,
     currencyDisplay: 'code',
-  }).format(amountToCents(amount) / 100)
+  }).format(cents / 100)
 }
 
 export function formatTime(value: string, timezone: string): string {
@@ -86,32 +81,19 @@ export function shiftDate(date: string, days: number): string {
 
 export function today(): string {
   const now = new Date()
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}
-  -${String(now.getDate()).padStart(2, '0')}`
+  const month = String(now.getMonth() + 1).padStart(2, '0')
+  const day = String(now.getDate()).padStart(2, '0')
+  return `${now.getFullYear()}-${month}-${day}`
 }
 
 export function toQueryParams(
-  values: Record<string, string | number | undefined>,
+  values: Record<string, string | number | null | undefined>,
 ): URLSearchParams {
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(values)) {
-    if (value !== undefined && value !== '') params.set(key, String(value))
+    if (value != null && value !== '') params.set(key, String(value))
   }
   return params
-}
-
-export function toSearchParams(search: FlightSearchParams): URLSearchParams {
-  return toQueryParams({
-    origin: search.origin,
-    destination: search.destination,
-    departureDate: search.departureDate,
-    passengers: search.passengers,
-    page: search.page ?? 1,
-    sortBy: search.sortBy ?? 'departureAt',
-    sortOrder: search.sortOrder ?? 'asc',
-    departurePeriod: search.departurePeriod,
-    airlineCode: search.airlineCode,
-  })
 }
 
 export function bookingAttempt(
@@ -124,8 +106,9 @@ export function bookingAttempt(
   if (
     existing?.flightId === flightId &&
     existing.seatCount === seatCount &&
-    existing.seatNumbers?.length === seatNumbers.length &&
-    seatNumbers.every((seat) => existing.seatNumbers?.includes(seat))
-  ) return existing
+    existing.seatNumbers.length === seatNumbers.length &&
+    seatNumbers.every((seat) => existing.seatNumbers.includes(seat))
+  )
+    return existing
   return { flightId, seatCount, seatNumbers: [...seatNumbers], idempotencyKey: createKey() }
 }

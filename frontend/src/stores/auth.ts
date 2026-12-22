@@ -5,20 +5,6 @@ import type { User } from '../types'
 import { useChatStore } from './chat'
 
 const KEY = 'flight-booking-auth'
-interface StoredAuth { token: string }
-
-function readStored(): StoredAuth | null {
-  for (const storage of [sessionStorage, localStorage]) {
-    try {
-      const value = storage.getItem(KEY)
-      const stored = value ? JSON.parse(value) : null
-      if (typeof stored?.token === 'string' && stored.token) return stored
-    } catch {
-      storage.removeItem(KEY)
-    }
-  }
-  return null
-}
 
 export const useAuthStore = defineStore('auth', () => {
   const token = ref<string | null>(null)
@@ -40,14 +26,14 @@ export const useAuthStore = defineStore('auth', () => {
     token.value = data.accessToken
     user.value = data.user
     api.setAccessToken(data.accessToken)
-    ;(remember ? localStorage : sessionStorage).setItem(KEY, JSON.stringify({ token: data.accessToken }))
+    ;(remember ? localStorage : sessionStorage).setItem(KEY, data.accessToken)
   }
 
   async function initialize() {
-    const stored = readStored()
+    const stored = sessionStorage.getItem(KEY) || localStorage.getItem(KEY)
     if (!stored) return
-    token.value = stored.token
-    api.setAccessToken(stored.token)
+    token.value = stored
+    api.setAccessToken(stored)
     try {
       const data = await api.getMe()
       user.value = data.user
@@ -57,13 +43,11 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function signIn(email: string, password: string, remember: boolean) {
-    const data = await api.login(email, password)
-    persist(data, remember)
+    persist(await api.login(email, password), remember)
   }
 
   async function signUp(displayName: string, email: string, password: string, remember: boolean) {
-    const data = await api.register(displayName, email, password)
-    persist(data, remember)
+    persist(await api.register(displayName, email, password), remember)
   }
 
   async function signOut() {

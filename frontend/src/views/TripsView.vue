@@ -13,7 +13,7 @@ import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppShell from '../components/AppShell.vue'
 import { getBooking, listBookings } from '../api'
-import { boundedInteger, formatFlightDate, formatMoney, formatTime } from '../lib'
+import { boundedInteger, errorMessage, formatFlightDate, formatMoney, formatTime } from '../lib'
 import type { Booking, Pagination } from '../types'
 
 const route = useRoute()
@@ -45,7 +45,7 @@ watch(
       pagination.value = result.pagination
       confirmedBooking.value = receipt?.booking.status === 'CONFIRMED' ? receipt.booking : null
     } catch (reason) {
-      if (!controller.signal.aborted) error.value = (reason as Error).message
+      if (!controller.signal.aborted) error.value = errorMessage(reason)
     } finally {
       if (!controller.signal.aborted) loading.value = false
     }

@@ -4,6 +4,7 @@ import { LoaderCircle, LogOut } from 'lucide-vue-next'
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AppShell from '../components/AppShell.vue'
+import { errorMessage } from '../lib'
 import { useAuthStore } from '../stores/auth'
 
 const auth = useAuthStore()
@@ -19,7 +20,7 @@ async function signOut() {
     await auth.signOut()
     await router.replace('/login')
   } catch (reason) {
-    error.value = `Sign out could not be completed. ${(reason as Error).message}`
+    error.value = `Sign out could not be completed. ${errorMessage(reason)}`
   } finally {
     signingOut.value = false
   }

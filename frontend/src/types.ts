@@ -1,15 +1,10 @@
-export type UserStatus = 'ACTIVE' | 'LOCKED' | 'DISABLED'
-export type FlightStatus = 'SCHEDULED' | 'DELAYED' | 'CANCELLED' | 'DEPARTED' | 'ARRIVED'
-export type BookingStatus = 'CONFIRMED' | 'CANCELLED'
-export type BookingSource = 'UI' | 'AI'
 export type DeparturePeriod = 'MORNING' | 'AFTERNOON'
-export type SortField = 'departureAt' | 'arrivalAt' | 'availableSeats' | 'price'
 
 export interface User {
   id: string
   email: string
   displayName: string
-  status: UserStatus
+  status: 'ACTIVE' | 'LOCKED' | 'DISABLED'
   role: 'USER' | 'ADMIN'
 }
 
@@ -25,7 +20,7 @@ export interface Airport {
 export interface Flight {
   id: string
   flightNumber: string
-  airline: { id: string; code: string; name: string }
+  airline: { code: string; name: string }
   originAirport: Airport
   destinationAirport: Airport
   departureAt: string
@@ -35,9 +30,8 @@ export interface Flight {
   scheduleChanged: boolean
   durationMinutes: number
   price: { amount: string; currency: string }
-  totalSeats: number
   availableSeats: number
-  status: FlightStatus
+  status: 'SCHEDULED' | 'DELAYED' | 'CANCELLED' | 'DEPARTED' | 'ARRIVED'
 }
 
 export interface FlightSeats {
@@ -53,13 +47,10 @@ export interface Booking {
   bookingReference: string
   flight: Flight
   seatCount: number
-  seatNumbers: string[]
   pricing: { unitAmount: string; totalAmount: string; currency: string }
-  source: BookingSource
-  status: BookingStatus
-  cancellation: null | { source: 'USER' | 'ADMIN' | 'FLIGHT'; reason: string | null }
+  source: 'UI' | 'AI'
+  status: 'CONFIRMED' | 'CANCELLED'
   createdAt: string
-  updatedAt: string
   cancelledAt: string | null
 }
 
@@ -70,7 +61,7 @@ export interface Pagination {
   totalPages: number
 }
 
-export interface FlightSearchParams {
+export type FlightSearchParams = {
   origin: string
   destination: string
   departureDate: string
@@ -79,7 +70,7 @@ export interface FlightSearchParams {
   airlineCode?: string
   page?: number
   limit?: number
-  sortBy?: SortField
+  sortBy?: 'departureAt' | 'arrivalAt' | 'availableSeats' | 'price'
   sortOrder?: 'asc' | 'desc'
 }
 
@@ -94,25 +85,19 @@ export interface FlightSearchResult {
   search: (FlightSearchParams | FlightRangeSearchParams) & { departureTimezone: string }
 }
 
-export type ChatToolName =
-  | 'search_airports'
-  | 'search_flights'
-  | 'get_flight'
-  | 'create_booking'
-  | 'list_my_bookings'
-  | 'cancel_booking'
-
-export interface ChatEvent {
-  tool: ChatToolName
-  result: {
-    ok: boolean
-    status: number
-    // tool payloads reuse the backend DTOs; split into a union if tools evolve independently.
-    data?: Record<string, unknown>
-    meta?: Record<string, unknown>
-    error?: { code: string; message: string }
-  }
+interface ChatToolResult<T> {
+  ok: boolean
+  status: number
+  data?: T
+  error?: { code: string; message: string }
 }
+
+export type ChatEvent =
+  | { tool: 'search_airports'; result: ChatToolResult<{ airports: Airport[] }> }
+  | { tool: 'search_flights'; result: ChatToolResult<FlightSearchResult> }
+  | { tool: 'get_flight'; result: ChatToolResult<{ flight: Flight }> }
+  | { tool: 'create_booking' | 'cancel_booking'; result: ChatToolResult<{ booking: Booking }> }
+  | { tool: 'list_my_bookings'; result: ChatToolResult<{ bookings: Booking[] }> }
 
 export interface ChatTurn {
   turnId: string
@@ -124,24 +109,10 @@ export interface ChatTurn {
   delivery?: 'sending' | 'unconfirmed'
 }
 
-export interface ChatSessionSummary {
+export interface ChatSession {
   sessionId: string
   title: string
-  createdAt: string
   updatedAt: string
   lastAccess: string
-}
-
-export interface ChatSession extends ChatSessionSummary {
   turns: ChatTurn[]
-}
-
-export interface ChatConversation {
-  id: string
-  title: string
-  turns: ChatTurn[]
-  updatedAt: number
-  persisted: boolean
-  loaded: boolean
-  loadError: string
 }

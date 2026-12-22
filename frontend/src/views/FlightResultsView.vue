@@ -9,11 +9,11 @@ import FlightTable from '../components/FlightTable.vue'
 import { listAirlines, searchAirports, searchFlights } from '../api'
 import {
   boundedInteger,
+  errorMessage,
   formatMoney,
   formatShortDate,
   isCalendarDate,
   shiftDate,
-  toSearchParams,
 } from '../lib'
 import type { Airport, Flight, FlightSearchParams, Pagination } from '../types'
 
@@ -33,25 +33,24 @@ const datePrices = ref<Record<string, string>>({})
 const optionsError = ref('')
 const reload = ref(0)
 
-function text(value: unknown): string {
-  return typeof value === 'string' ? value : ''
-}
-
 const search = computed<FlightSearchParams>(() => ({
-  origin: text(route.query.origin).toUpperCase(),
-  destination: text(route.query.destination).toUpperCase(),
-  departureDate: text(route.query.departureDate),
+  origin: typeof route.query.origin === 'string' ? route.query.origin.toUpperCase() : '',
+  destination:
+    typeof route.query.destination === 'string' ? route.query.destination.toUpperCase() : '',
+  departureDate: typeof route.query.departureDate === 'string' ? route.query.departureDate : '',
   passengers: boundedInteger(route.query.passengers, 1, 9),
-  departurePeriod: ['MORNING', 'AFTERNOON'].includes(text(route.query.departurePeriod))
-    ? (text(route.query.departurePeriod) as 'MORNING' | 'AFTERNOON')
-    : undefined,
-  airlineCode: text(route.query.airlineCode) || undefined,
+  departurePeriod:
+    route.query.departurePeriod === 'MORNING' || route.query.departurePeriod === 'AFTERNOON'
+      ? route.query.departurePeriod
+      : undefined,
+  airlineCode:
+    typeof route.query.airlineCode === 'string' && route.query.airlineCode
+      ? route.query.airlineCode
+      : undefined,
   page: boundedInteger(route.query.page, 1, 10000),
   limit: 20,
-  sortBy: ['departureAt', 'price'].includes(text(route.query.sortBy))
-    ? (text(route.query.sortBy) as 'departureAt' | 'price')
-    : 'price',
-  sortOrder: text(route.query.sortOrder) === 'desc' ? 'desc' : 'asc',
+  sortBy: route.query.sortBy === 'price' ? 'price' : 'departureAt',
+  sortOrder: route.query.sortOrder === 'desc' ? 'desc' : 'asc',
 }))
 
 const validSearch = computed(
@@ -81,8 +80,7 @@ const filterValue = computed<FilterValue>(() => ({
 }))
 
 function updateSearch(values: Partial<FlightSearchParams>) {
-  const params = toSearchParams({ ...search.value, ...values })
-  void router.replace({ query: Object.fromEntries(params) })
+  void router.replace({ query: { ...search.value, ...values, limit: undefined } })
 }
 
 async function loadAirportGroup(code: string, signal: AbortSignal) {
@@ -181,8 +179,7 @@ watch(
       flights.value = result.flights
       pagination.value = result.pagination
     } catch (reason) {
-      if (!(reason instanceof DOMException && reason.name === 'AbortError'))
-        error.value = (reason as Error).message
+      if (!controller.signal.aborted) error.value = errorMessage(reason)
     } finally {
       if (!controller.signal.aborted) loading.value = false
     }
