@@ -43,9 +43,8 @@ onMounted(() => {
 onBeforeUnmount(() => contentObserver?.disconnect())
 
 function passengersFor(turnIndex: number) {
-  const turns = chat.current?.turns ?? []
   for (let index = turnIndex; index >= 0; index--) {
-    const event = turns[index]?.view.events.find(
+    const event = chat.turns[index]?.view.events.find(
       (item) => item.tool === 'search_flights' && item.result.ok,
     )
     if (event?.tool === 'search_flights' && event.result.data) {
@@ -82,8 +81,8 @@ watch(
 watch(
   [
     () => chat.currentId,
-    () => chat.current?.turns.length,
-    () => chat.current?.turns.at(-1)?.status,
+    () => chat.turns.length,
+    () => chat.turns.at(-1)?.status,
     () => chat.loadingHistory,
     () => chat.sending,
   ],
@@ -140,7 +139,7 @@ watch(
               <h1 class="text-xl font-semibold tracking-tight sm:text-2xl">AI Assistant</h1>
             </div>
             <p class="mt-2 truncate text-xs text-slate-500">
-              {{ chat.sending ? 'Waiting for assistant…' : (chat.current?.title ?? 'Your conversations') }}
+              {{ chat.sending ? 'Waiting for assistant…' : (chat.currentTitle || 'Your conversations') }}
             </p>
           </div>
           <div class="flex shrink-0 gap-1">
@@ -158,7 +157,7 @@ watch(
               class="m-0! size-11! p-0! sm:w-auto! sm:px-3!"
               aria-label="Delete conversation"
               :loading="chat.deleting"
-              :disabled="!chat.current || chat.busy || chat.loadingHistory || chat.loadingSessions"
+              :disabled="!chat.currentId || chat.busy || chat.loadingHistory || chat.loadingSessions"
               @click="clearSession"
               ><span class="hidden sm:inline">Delete conversation</span>
             </ElButton>
@@ -173,15 +172,15 @@ watch(
         >
           <div ref="messageContent" class="flow-root">
             <ElAlert
-              v-if="error || chat.current?.loadError"
-              :title="error || chat.current?.loadError"
+              v-if="error || chat.historyError"
+              :title="error || chat.historyError"
               type="error"
               :closable="false"
               class="mb-4"
               role="alert"
             />
             <p
-              v-if="chat.loadingHistory || (chat.loadingSessions && !chat.current)"
+              v-if="chat.loadingHistory || (chat.loadingSessions && !chat.currentId)"
               class="flex items-center gap-2 text-sm text-slate-500"
               role="status"
             >
@@ -193,7 +192,7 @@ watch(
               Loading conversation…
             </p>
             <div
-              v-else-if="chat.current?.loaded && !chat.current.turns.length"
+              v-else-if="chat.historyLoaded && !chat.turns.length"
               class="animate-fade-up py-12 text-center"
             >
               <h2 class="text-base font-semibold">Where would you like to go?</h2>
@@ -206,7 +205,7 @@ watch(
             </div>
             <template v-if="!chat.loadingHistory">
               <article
-                v-for="(turn, index) in chat.current?.turns"
+                v-for="(turn, index) in chat.turns"
                 :key="turn.turnId"
                 class="mb-6 grid min-w-0 gap-4"
               >
@@ -238,7 +237,7 @@ watch(
                     :passengers="passengersFor(index)"
                     :interactive="
                       turn.status === 'completed' &&
-                      turn.turnId === chat.current?.turns.at(-1)?.turnId &&
+                      turn.turnId === chat.turns.at(-1)?.turnId &&
                       chat.canSend
                     "
                     @quick="submit"

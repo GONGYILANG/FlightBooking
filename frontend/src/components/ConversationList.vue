@@ -42,17 +42,17 @@ function choose(id?: string) {
     />
     <div class="grid gap-2">
       <ElButton
-        v-for="conversation in chat.conversations"
-        :key="conversation.id"
+        v-for="session in chat.sidebarSessions"
+        :key="session.sessionId"
         text
         class="m-0! h-auto! w-full justify-start! px-3! py-3!"
-        :type="conversation.id === chat.currentId ? 'primary' : 'default'"
-        :bg="conversation.id === chat.currentId"
+        :type="session.sessionId === chat.currentId ? 'primary' : 'default'"
+        :bg="session.sessionId === chat.currentId"
         :icon="MessageCircle"
-        :aria-pressed="conversation.id === chat.currentId"
+        :aria-pressed="session.sessionId === chat.currentId"
         :disabled="chat.busy || chat.loadingSessions"
-        @click="choose(conversation.id)"
-        ><span class="max-w-48 truncate">{{ conversation.title }}</span>
+        @click="choose(session.sessionId)"
+        ><span class="max-w-48 truncate">{{ session.title }}</span>
       </ElButton>
     </div>
   </nav>

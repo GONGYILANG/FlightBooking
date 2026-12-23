@@ -149,13 +149,13 @@ test('load current-user summaries and restore ordered Turn.view text and cards',
   sessionStorage.setItem('flight-booking-chat', '[{"title":"Wrong account"}]')
   const chat = useChatStore()
   await chat.initialize()
-  assert.equal(chat.conversations.length, 2)
+  assert.equal(chat.sessions.length, 2)
   assert.equal(chat.currentId, 'a')
   assert.deepEqual(
-    chat.current?.turns.map((turn) => turn.sequence),
+    chat.turns.map((turn) => turn.sequence),
     [1, 9],
   )
-  assert.deepEqual(chat.current?.turns[0]?.view, first.view)
+  assert.deepEqual(chat.turns[0]?.view, first.view)
   assert.equal(chat.canRetry(first.turnId), false)
   assert.equal(chat.canRetry(second.turnId), true)
 })
@@ -168,16 +168,16 @@ test('sending saves via the middle layer and a fresh store restores without a lo
   assert.equal(chat.currentId, id, 'Reuse an empty draft')
   await chat.send('Search for two seats')
   assert.equal(server.posts.length, 1)
-  assert.equal(chat.current?.persisted, true)
-  assert.equal(chat.current?.turns[0]?.status, 'completed')
-  assert.deepEqual(chat.current?.turns[0]?.view.events, events)
+  assert.equal(chat.isPersisted, true)
+  assert.equal(chat.turns[0]?.status, 'completed')
+  assert.deepEqual(chat.turns[0]?.view.events, events)
   assert.equal(sessionStorage.getItem('flight-booking-chat'), null)
   setActivePinia(createPinia())
   const restored = useChatStore()
   await restored.initialize()
   assert.equal(restored.currentId, id)
-  assert.equal(restored.current?.turns[0]?.view.userMessage, 'Search for two seats')
-  assert.equal(restored.current?.turns[0]?.view.assistantMessage, 'Choose an airport.')
+  assert.equal(restored.turns[0]?.view.userMessage, 'Search for two seats')
+  assert.equal(restored.turns[0]?.view.assistantMessage, 'Choose an airport.')
 })
 
 test('latest failed turn retries with its original requestId and restores partial cards', async () => {
@@ -185,11 +185,11 @@ test('latest failed turn retries with its original requestId and restores partia
   server.sessions.set('a', session('a', [failed]))
   const chat = useChatStore()
   await chat.initialize()
-  assert.deepEqual(chat.current?.turns[0]?.view.events, events)
+  assert.deepEqual(chat.turns[0]?.view.events, events)
   await chat.retry(failed.turnId)
   assert.equal(server.posts[0]?.requestId, failed.turnId)
-  assert.equal(chat.current?.turns.length, 1)
-  assert.equal(chat.current?.turns[0]?.status, 'completed')
+  assert.equal(chat.turns.length, 1)
+  assert.equal(chat.turns[0]?.status, 'completed')
 })
 
 test('a saved pending turn prevents fresh sends and unsafe retry but can be refreshed', async () => {
@@ -206,7 +206,7 @@ test('a saved pending turn prevents fresh sends and unsafe retry but can be refr
   pending.view.assistantMessage = 'Saved elsewhere'
   await chat.initialize()
   assert.equal(chat.canSend, true)
-  assert.equal(chat.current?.turns[0]?.view.assistantMessage, 'Saved elsewhere')
+  assert.equal(chat.turns[0]?.view.assistantMessage, 'Saved elsewhere')
 })
 
 test('a lost send acknowledgement reloads the committed reply without duplicating a turn', async () => {
@@ -214,9 +214,9 @@ test('a lost send acknowledgement reloads the committed reply without duplicatin
   const chat = useChatStore()
   await chat.initialize()
   await chat.send('Find airports')
-  assert.equal(chat.current?.turns.length, 1)
-  assert.equal(chat.current?.turns[0]?.status, 'completed')
-  assert.equal(chat.current?.turns[0]?.delivery, undefined)
+  assert.equal(chat.turns.length, 1)
+  assert.equal(chat.turns[0]?.status, 'completed')
+  assert.equal(chat.turns[0]?.delivery, undefined)
   assert.equal(chat.canSend, true)
 })
 
@@ -225,14 +225,14 @@ test('an unsaved request keeps its ID for retry and cannot be bypassed by a new 
   const chat = useChatStore()
   await chat.initialize()
   await chat.send('Find airports')
-  const turn = chat.current!.turns[0]!
+  const turn = chat.turns[0]!
   assert.equal(chat.canSend, false)
   assert.equal(chat.canRetry(turn.turnId), true)
   server.mode = 'ok'
   await chat.retry(turn.turnId)
   assert.equal(server.posts.length, 2)
   assert.equal(server.posts[0]?.requestId, server.posts[1]?.requestId)
-  assert.equal(chat.current?.turns.length, 1)
+  assert.equal(chat.turns.length, 1)
 })
 
 test('HTTP failure reloads the stored failed Turn and retains card data', async () => {
@@ -240,10 +240,10 @@ test('HTTP failure reloads the stored failed Turn and retains card data', async 
   const chat = useChatStore()
   await chat.initialize()
   await chat.send('Find airports')
-  assert.equal(chat.current?.turns[0]?.status, 'failed')
-  assert.equal(chat.current?.turns[0]?.error, 'Provider stopped')
-  assert.deepEqual(chat.current?.turns[0]?.view.events, events)
-  assert.equal(chat.canRetry(chat.current!.turns[0]!.turnId), true)
+  assert.equal(chat.turns[0]?.status, 'failed')
+  assert.equal(chat.turns[0]?.error, 'Provider stopped')
+  assert.deepEqual(chat.turns[0]?.view.events, events)
+  assert.equal(chat.canRetry(chat.turns[0]!.turnId), true)
 })
 
 test('switching conversations ignores an older detail response even when fetch ignores abort', async () => {
@@ -259,7 +259,7 @@ test('switching conversations ignores an older detail response even when fetch i
   old.resolve(json({ data: { session: session('a') } }))
   await loadingA
   assert.equal(chat.currentId, 'b')
-  assert.equal(chat.current?.title, 'Conversation b')
+  assert.equal(chat.currentTitle, 'Conversation b')
   assert.equal(chat.loadingHistory, false)
 })
 
@@ -276,7 +276,7 @@ test('sign-out invalidates in-flight reads and sends so they cannot repopulate a
   pending.resolve(json({ message: 'Old reply', events, requestId: 'old', sessionId: 'old' }))
   await sending
   assert.equal(chat.currentId, nextId)
-  assert.equal(chat.current?.turns.length, 0)
+  assert.equal(chat.turns.length, 0)
   assert.equal(chat.sending, false)
   const lateList = deferred<Response>()
   globalThis.fetch = () => lateList.promise
@@ -284,7 +284,7 @@ test('sign-out invalidates in-flight reads and sends so they cannot repopulate a
   chat.clearAll()
   lateList.resolve(json({ data: { sessions: [session('private')] } }))
   await loading
-  assert.equal(chat.conversations.length, 0)
+  assert.equal(chat.sessions.length, 0)
 })
 
 test('load failure is visible and retry restores the list; deletion waits for server success', async () => {
@@ -293,7 +293,7 @@ test('load failure is visible and retry restores the list; deletion waits for se
   const chat = useChatStore()
   await chat.initialize()
   assert.equal(chat.listError, 'List unavailable')
-  assert.equal(chat.current, null)
+  assert.equal(chat.currentId, '')
   server.listFails = false
   await chat.initialize()
   server.deleteFails = true
@@ -303,5 +303,5 @@ test('load failure is visible and retry restores the list; deletion waits for se
   await chat.clearCurrent()
   assert.equal(server.sessions.size, 0)
   assert.notEqual(chat.currentId, 'a')
-  assert.equal(chat.current?.turns.length, 0)
+  assert.equal(chat.turns.length, 0)
 })
