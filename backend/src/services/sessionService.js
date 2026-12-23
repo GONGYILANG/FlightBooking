@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { serviceError } from "../errors.js";
 import Session from "../models/Session.js";
 import Turn from "../models/Turn.js";
@@ -21,10 +20,8 @@ function toTurnResponse(turn) {
   return {
     turnId: turn.turnId,
     sequence: turn.sequence,
-    status: turn.status,
     messages: turn.messages,
     view: turn.view,
-    error: turn.error,
     createdAt: toIsoString(turn.createdAt),
     updatedAt: toIsoString(turn.updatedAt),
   };
@@ -103,74 +100,38 @@ async function touchSession(session, turn) {
   }
 }
 
-function assertSameInput(turn, message) {
-  if (turn.view.userMessage !== message) {
-    throw serviceError("TURN_ID_CONFLICT", "turnId was used for a different user message", 409);
-  }
-}
-
-// Allocates a monotonic sequence number and deduplicates concurrent/retried turn starts.
-export async function startTurn({ userId, sessionId, turnId, message }) {
+// Allocates a monotonic sequence number and persists one completed turn in a single write.
+export async function createTurn({ userId, sessionId, turnId, messages, view }) {
   const session = await ownedSession(userId, sessionId);
-  const filter = { session: session._id, turnId };
-  let turn = await Turn.findOne(filter).lean();
-  let alreadyExists = Boolean(turn);
-  if (!turn) {
-    const allocated = await Session.findOneAndUpdate(
-      { _id: session._id, deleting: { $ne: true } },
-      { $inc: { nextSequence: 1 } },
-      { returnDocument: "after" },
-    ).lean();
-    if (!allocated) throw sessionNotFound();
-    try {
-      turn = (
-        await Turn.create({
-          ...filter,
-          sequence: allocated.nextSequence,
-          messages: [{ role: "user", content: message }],
-          view: { userMessage: message, assistantMessage: null, events: [] },
-        })
-      ).toObject();
-    } catch (error) {
-      if (error?.code !== 11000) throw error;
-      turn = await Turn.findOne(filter).lean();
-      if (!turn) throw error;
-      alreadyExists = true;
-    }
+  const existing = await Turn.exists({ session: session._id, turnId });
+  if (existing) {
+    throw serviceError("TURN_ID_CONFLICT", "turnId already exists in this session", 409);
   }
-  assertSameInput(turn, message);
-  await touchSession(session, turn);
-  return { turn: toTurnResponse(turn), alreadyExists };
-}
-
-// Atomically completes or fails a turn when `userMessage` matches; falls back to `findOne`
-// only to distinguish missing turns (404), input mismatches (409), and identical replays.
-export async function finishTurn({ userId, sessionId, turnId, status, messages, view, error }) {
-  const session = await ownedSession(userId, sessionId);
-  const filter = { session: session._id, turnId };
-  let turn = await Turn.findOneAndUpdate(
-    { ...filter, "view.userMessage": messages[0].content, status: { $ne: "completed" } },
-    { $set: { status, messages, view, error } },
-    { returnDocument: "after", runValidators: true },
+  const allocated = await Session.findOneAndUpdate(
+    { _id: session._id, deleting: { $ne: true } },
+    { $inc: { nextSequence: 1 } },
+    { returnDocument: "after" },
   ).lean();
-  const alreadyCompleted = !turn;
-  if (!turn) {
-    turn = await Turn.findOne(filter).lean();
-    if (!turn) throw serviceError("TURN_NOT_FOUND", "Turn was not found", 404);
-    assertSameInput(turn, messages[0].content);
-    // Compare only raw { status, messages, error },
-    // ignoring derived `view` which may change across code updates.
-    if (
-      !isDeepStrictEqual(
-        { status: turn.status, messages: turn.messages, error: turn.error },
-        { status, messages, error },
-      )
-    ) {
-      throw serviceError("TURN_ALREADY_COMPLETED", "A completed turn cannot be overwritten", 409);
+  if (!allocated) throw sessionNotFound();
+  let turn;
+  try {
+    turn = (
+      await Turn.create({
+        session: session._id,
+        turnId,
+        sequence: allocated.nextSequence,
+        messages,
+        view,
+      })
+    ).toObject();
+  } catch (error) {
+    if (error?.code === 11000) {
+      throw serviceError("TURN_ID_CONFLICT", "turnId already exists in this session", 409);
     }
+    throw error;
   }
   await touchSession(session, turn);
-  return { turn: toTurnResponse(turn), alreadyCompleted };
+  return { turn: toTurnResponse(turn) };
 }
 
 export async function deleteSessionForUser({ userId, sessionId }) {

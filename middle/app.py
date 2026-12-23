@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -13,26 +14,27 @@ from weakref import WeakValueDictionary
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Response, Security
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 
 try:
     from .resolution import (
-        AssistantResponseError, BackendConnectionError, ConfigurationError,
-        ToolLoopLimitError, BackendResponse, BackendClient,
-        serialize_messages, FlightBookingAssistant, build_assistant_from_env
+        AssistantResponseError, BackendClient, BackendConnectionError,
+        BackendResponse, ConfigurationError, FlightBookingAssistant,
+        ToolLoopLimitError, build_assistant_from_env, serialize_messages,
     )
 except ImportError:  # Supports "uvicorn app:app" from the middle directory.
     from resolution import (
-        AssistantResponseError, BackendConnectionError, ConfigurationError,
-        ToolLoopLimitError, BackendResponse, BackendClient,
-        serialize_messages, FlightBookingAssistant, build_assistant_from_env
+        AssistantResponseError, BackendClient, BackendConnectionError,
+        BackendResponse, ConfigurationError, FlightBookingAssistant,
+        ToolLoopLimitError, build_assistant_from_env, serialize_messages,
     )
 
 load_dotenv(Path(__file__).with_name(".env"))
 LOGGER = logging.getLogger(__name__)
+WRITE_TOOLS = frozenset({"create_booking", "cancel_booking"})
 
 
 class ChatRequest(BaseModel):
@@ -49,13 +51,12 @@ class ChatResponse(BaseModel):
     session_id: uuid.UUID = Field(alias="sessionId")
     request_id: uuid.UUID = Field(alias="requestId")
     message: str
-    replayed: bool = False
     events: list[dict[str, Any]] = Field(default_factory=list)
 
 
 _assistant: FlightBookingAssistant | None = None
 _assistant_lock = threading.Lock()
-# locks are process-local; use one worker/replica until backend execution leases exist.
+# Locks are process-local; use one worker/replica to serialize writes per session.
 _session_locks: WeakValueDictionary = WeakValueDictionary()
 _session_locks_guard = threading.Lock()
 
@@ -115,7 +116,7 @@ def require_token(
 def current_user_id(
     token: str = Depends(require_token), backend: BackendClient = Depends(get_backend),
 ) -> str:
-    """Revalidate before processing, replaying, restoring, or deleting a conversation."""
+    """Revalidate before processing, restoring, or deleting a conversation."""
     return backend_result(backend.get_me(token))["data"]["user"]["id"]
 
 
@@ -149,59 +150,43 @@ def health() -> dict[str, Any]:
     return {"status": "ok", "backend": backend}
 
 
-def finish_saved_turn(
-    backend: BackendClient, session_id: str, request_id: str,
-    messages: list[dict[str, Any]], token: str, *,
-    status: str = "completed", error: str | None = None,
-) -> dict[str, Any]:
-    # Repeat the identical write once after a lost acknowledgement; never rerun tools here.
-    for _ in range(2):
-        try:
-            response = backend.finish_turn(
-                session_id, request_id, messages, token, status=status, error=error,
-            )
-        except BackendConnectionError:
+def has_succeeded_write_tool(messages: list[dict[str, Any]]) -> bool:
+    """Return True if a booking create/cancel tool succeeded during this turn."""
+    tool_names: dict[str, str] = {}
+    for message in messages:
+        for call in message.get("tool_calls") or []:
+            call_id = call.get("id")
+            name = (call.get("function") or {}).get("name")
+            if call_id and name:
+                tool_names[call_id] = name
+        if message.get("role") != "tool":
             continue
-        if response.status_code < 500:
-            return backend_result(response)["data"]["turn"]
-    raise HTTPException(503, detail={
-        "code": "TURN_SAVE_FAILED",
-        "message": "The turn could not be confirmed as saved. Retry with the same sessionId and requestId.",
-    })
-
-
-def chat_reply(session_id: str, turn: dict[str, Any], *, replayed: bool) -> ChatResponse:
-    return ChatResponse(
-        sessionId=session_id, requestId=turn["turnId"], replayed=replayed,
-        message=turn["view"]["assistantMessage"], events=turn["view"]["events"],
-    )
+        if tool_names.get(message.get("tool_call_id")) not in WRITE_TOOLS:
+            continue
+        try:
+            result = json.loads(message.get("content") or "")
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if isinstance(result, dict) and result.get("ok") is True:
+            return True
+    return False
 
 
 def process_chat(
     backend: BackendClient, token: str, session_id: str, request_id: str, message: str,
 ) -> ChatResponse:
-    backend_result(backend.create_session(session_id, token))
-    session = backend_result(backend.get_session(session_id, token))["data"]["session"]
-    turns = session["turns"]
-    existing = next((turn for turn in turns if turn["turnId"] == request_id), None)
-    if existing:
-        if existing["view"]["userMessage"] != message:
+    session_response = backend.get_session(session_id, token)
+    if session_response.status_code == 404:
+        session_exists = False
+        turns: list[dict[str, Any]] = []
+    else:
+        session_exists = True
+        turns = backend_result(session_response)["data"]["session"]["turns"]
+        if any(turn["turnId"] == request_id for turn in turns):
             raise HTTPException(409, detail={
-                "code": "TURN_ID_CONFLICT", "message": "requestId was used for a different message",
+                "code": "TURN_ID_CONFLICT",
+                "message": "requestId was already used in this session",
             })
-        if existing["status"] == "completed":
-            return chat_reply(session_id, existing, replayed=True)
-        if existing["status"] == "failed" and existing != turns[-1]:
-            raise HTTPException(409, detail={
-                "code": "TURN_RETRY_OUT_OF_ORDER",
-                "message": "Only the latest failed turn can be retried. Send a new message instead.",
-            })
-    pending = next((turn for turn in turns if turn["status"] == "pending"), None)
-    if pending:
-        raise HTTPException(409, detail={
-            "code": "TURN_PENDING", "turnId": pending["turnId"],
-            "message": "A turn has an unconfirmed outcome. Restore the session and reconcile it before continuing.",
-        })
 
     try:
         assistant = get_assistant()
@@ -209,46 +194,41 @@ def process_chat(
         raise HTTPException(503, detail={
             "code": "MIDDLE_LAYER_NOT_CONFIGURED", "message": str(error),
         }) from error
-    started = backend_result(backend.start_turn(session_id, request_id, message, token))
-    turn = started["data"]["turn"]
-    if turn["status"] == "completed":
-        return chat_reply(session_id, turn, replayed=True)
-    if started["meta"]["alreadyExists"] and turn["status"] == "pending":
-        raise HTTPException(409, detail={
-            "code": "TURN_PENDING", "message": "This turn already has an unconfirmed execution.",
-        })
 
     history = assistant.new_history()
     for previous in turns:
-        if previous["sequence"] < turn["sequence"] and previous["status"] == "completed":
-            history.extend(previous["messages"])
-    if any(previous["status"] == "failed" for previous in turns):
-        history.append({
-            "role": "system",
-            "content": "An earlier attempt did not complete. Tool side effects may still exist. "
-                       "Verify current bookings before further booking changes; do not assume failure undid them.",
-        })
+        history.extend(previous["messages"])
     original_length = len(history)
+
     try:
         assistant.respond(history, message, access_token=token, request_id=request_id)
     except Exception as error:
+        turn_messages = serialize_messages(history[original_length:])
         if isinstance(error, (AssistantResponseError, ToolLoopLimitError)):
             code, explanation = "AI_RESPONSE_ERROR", str(error)
         else:
             LOGGER.exception("DeepSeek request failed")
             code, explanation = "AI_PROVIDER_UNAVAILABLE", "The AI provider could not complete the request"
-        messages = serialize_messages(history[original_length:]) or [{"role": "user", "content": message}]
-        finish_saved_turn(
-            backend, session_id, request_id, messages, token,
-            status="failed", error=explanation[:2000],
-        )
+        if has_succeeded_write_tool(turn_messages):
+            explanation = (
+                "Your booking action completed, but I could not generate a summary. "
+                "Please check My trips."
+            )
         raise HTTPException(502, detail={"code": code, "message": explanation}) from error
 
-    # Saving errors must not overwrite a possibly committed completion with a failed snapshot.
-    saved = finish_saved_turn(
-        backend, session_id, request_id, serialize_messages(history[original_length:]), token,
+    if not session_exists:
+        backend_result(backend.create_session(session_id, token))
+    saved = backend_result(
+        backend.save_turn(
+            session_id, request_id, serialize_messages(history[original_length:]), token,
+        )
+    )["data"]["turn"]
+    return ChatResponse(
+        sessionId=session_id,
+        requestId=saved["turnId"],
+        message=saved["view"]["assistantMessage"],
+        events=saved["view"]["events"],
     )
-    return chat_reply(session_id, saved, replayed=False)
 
 
 @app.post("/api/chat", response_model=ChatResponse)
@@ -289,7 +269,7 @@ def get_session(
 ) -> dict[str, Any]:
     session = backend_result(backend.get_session(str(session_id), token))["data"]["session"]
     # UI restoration exposes saved views, never model reasoning or raw tool arguments.
-    fields = ("turnId", "sequence", "status", "view", "error", "createdAt", "updatedAt")
+    fields = ("turnId", "sequence", "view", "createdAt", "updatedAt")
     return {"data": {"session": {
         **session, "turns": [{key: turn[key] for key in fields} for turn in session["turns"]],
     }}}

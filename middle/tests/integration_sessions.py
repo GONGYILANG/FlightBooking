@@ -114,10 +114,9 @@ def main():
             assert [item["role"] for item in messages] == ["user", "assistant", "tool", "assistant"]
             assert messages[1]["reasoning_content"] == tool_message.reasoning_content
             assert first.json()["events"] == stored["turns"][0]["view"]["events"]
-            with patch.object(middle_app, "_assistant", None), patch.object(middle_app, "get_assistant") as factory:
-                replay = client.post("/api/chat", headers=headers, json=body)
-                assert replay.status_code == 200 and replay.json()["replayed"], replay.text
-                factory.assert_not_called()
+            duplicate = client.post("/api/chat", headers=headers, json=body)
+            assert duplicate.status_code == 409, duplicate.text
+            assert duplicate.json()["detail"]["code"] == "TURN_ID_CONFLICT"
             replies = iter([ChatCompletionMessage(role="assistant", content="There are no bookings to cancel.")])
             body.update(requestId=str(uuid.uuid4()), message="Can I cancel the first one?")
             followup = client.post("/api/chat", headers=headers, json=body)
@@ -128,15 +127,15 @@ def main():
             failed = client.post("/api/chat", headers=headers, json=body)
             assert failed.status_code == 502, failed.text
             view = client.get(f"/api/chat/sessions/{session_id}", headers=headers).json()["data"]["session"]
-            assert [turn["sequence"] for turn in view["turns"]] == [1, 2, 3]
-            assert view["turns"][-1]["status"] == "failed"
-            assert all("messages" not in turn for turn in view["turns"])
+            # Failed turn is discarded and not persisted.
+            assert [turn["sequence"] for turn in view["turns"]] == [1, 2]
+            assert all("messages" not in turn and "status" not in turn and "error" not in turn for turn in view["turns"])
             assert "reasoning_content" not in json.dumps(view)
             listing = client.get("/api/chat/sessions", headers=headers).json()["data"]["sessions"]
             assert any(item["sessionId"] == session_id for item in listing)
             assert client.delete(f"/api/chat/{session_id}", headers=headers).status_code == 204
             assert backend.get_session(session_id, ready["token"]).status_code == 404
-        print("PASS: real REST persistence, SDK/tool transcript, replay, context restore, failure view and deletion")
+        print("PASS: real REST persistence, SDK/tool transcript, context restore, discarded failure and deletion")
     finally:
         middle_app.app.dependency_overrides.clear()
         try:

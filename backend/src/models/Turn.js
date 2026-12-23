@@ -13,22 +13,20 @@ const eventSchema = new Schema(
 const turnSchema = new Schema(
   {
     session: { type: Schema.Types.ObjectId, ref: "Session", required: true },
-    // Reuse the middle layer's requestId for retry-safe creation and completion.
+    // Reuse the middle layer's requestId to uniquely identify each persisted turn.
     turnId: {
       type: String,
       required: true,
       match: /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
     },
     sequence: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
-    status: { type: String, enum: ["pending", "completed", "failed"], default: "pending" },
     // Preserve the serialized SDK message, including provider-specific fields.
     messages: { type: [Schema.Types.Mixed], required: true },
     view: {
       userMessage: { type: String, required: true },
-      assistantMessage: { type: String, default: null },
+      assistantMessage: { type: String, required: true },
       events: { type: [eventSchema], default: [] },
     },
-    error: { type: String, default: null },
   },
   { timestamps: true, collection: "turns", minimize: false },
 );

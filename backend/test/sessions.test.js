@@ -56,15 +56,8 @@ async function newSession() {
   return sessionId;
 }
 
-function start(sessionId, turnId, message = "Find flights.", auth = headers) {
-  return request(app).post(`/api/sessions/${sessionId}/turns`).set(auth).send({ turnId, message });
-}
-
-function finish(sessionId, turnId, body, auth = headers) {
-  return request(app)
-    .post(`/api/sessions/${sessionId}/turns/${turnId}/finish`)
-    .set(auth)
-    .send(body);
+function saveTurn(sessionId, body, auth = headers) {
+  return request(app).post(`/api/sessions/${sessionId}/turns`).set(auth).send(body);
 }
 
 function completeMessages(content = "Find flights.") {
@@ -93,121 +86,93 @@ function completeMessages(content = "Find flights.") {
   ];
 }
 
-test("restore all ordered turns with complete messages and a derived UI view", async () => {
+test("persist completed turns in one write and restore ordered turns with derived UI views", async () => {
   const sessionId = await newSession();
   const turnId = randomUUID();
-  const created = await start(sessionId, turnId).expect(201);
-  assert.equal(created.body.data.turn.sequence, 1);
-  assert.equal(created.body.data.turn.status, "pending");
-  assert.deepEqual(created.body.data.turn.messages, [{ role: "user", content: "Find flights." }]);
-  assert.deepEqual(created.body.data.turn.view, {
-    userMessage: "Find flights.",
-    assistantMessage: null,
-    events: [],
-  });
-  const pending = await request(app).get(`/api/sessions/${sessionId}`).set(headers).expect(200);
-  assert.equal(pending.body.data.session.turns[0].status, "pending");
-  assert.equal(pending.body.data.session.title, "Find flights.");
-  assert.equal(pending.body.data.session.history, undefined);
   const messages = completeMessages();
-  const completed = await finish(sessionId, turnId, { status: "completed", messages }).expect(200);
-  assert.deepEqual(completed.body.data.turn.messages, messages);
-  assert.deepEqual(completed.body.data.turn.view, {
+  const created = await saveTurn(sessionId, { turnId, messages }).expect(201);
+  assert.equal(created.body.data.turn.sequence, 1);
+  assert.equal(created.body.data.turn.status, undefined);
+  assert.equal(created.body.data.turn.error, undefined);
+  assert.deepEqual(created.body.data.turn.messages, messages);
+  assert.deepEqual(created.body.data.turn.view, {
     userMessage: "Find flights.",
     assistantMessage: "No flights found.",
     events: [{ tool: "search_flights", result: JSON.parse(messages[2].content) }],
   });
-  const repeat = await finish(sessionId, turnId, { status: "completed", messages }).expect(200);
-  assert.equal(repeat.body.meta.alreadyCompleted, true);
-  assert.equal(repeat.body.data.turn.updatedAt, completed.body.data.turn.updatedAt);
-  const changed = completeMessages();
-  changed.at(-1).content = "Different result";
-  await finish(sessionId, turnId, { status: "completed", messages: changed }).expect(409);
+
+  // Reusing the same turnId in the same session is rejected with 409.
+  const duplicate = await saveTurn(sessionId, { turnId, messages }).expect(409);
+  assert.equal(duplicate.body.error.code, "TURN_ID_CONFLICT");
+
+  // Another session may reuse the same turnId UUID.
+  await saveTurn(await newSession(), { turnId, messages }).expect(201);
+
   const laterIds = Array.from({ length: 5 }, () => randomUUID());
-  const later = await Promise.all(laterIds.map((id) => start(sessionId, id)));
+  const later = await Promise.all(laterIds.map((id) => saveTurn(sessionId, { turnId: id, messages })));
   assert.ok(later.every(({ status }) => status === 201));
-  // Complete a later turn first; restoration must still use creation sequence.
-  await finish(sessionId, laterIds[4], { status: "completed", messages }).expect(200);
+
   const restored = (await request(app).get(`/api/sessions/${sessionId}`).set(headers).expect(200))
     .body.data.session;
+  assert.equal(restored.title, "Find flights.");
+  assert.equal(restored.history, undefined);
   assert.deepEqual(
     restored.turns.map(({ sequence }) => sequence),
     [1, 2, 3, 4, 5, 6],
   );
   assert.deepEqual(restored.turns[0].messages, messages);
+
   const indexes = await Turn.collection.indexes();
   assert.ok(
     indexes.some((index) => index.unique && index.key.session === 1 && index.key.sequence === 1),
   );
+  assert.ok(
+    indexes.some((index) => index.unique && index.key.session === 1 && index.key.turnId === 1),
+  );
 });
 
-test("concurrent start retries deduplicate and reject changed input", async () => {
+test("concurrent duplicate turnId writes accept one and reject the rest with 409", async () => {
   const sessionId = await newSession();
   const turnId = randomUUID();
-  const responses = await Promise.all(Array.from({ length: 4 }, () => start(sessionId, turnId)));
+  const messages = completeMessages();
+  const responses = await Promise.all(
+    Array.from({ length: 4 }, () => saveTurn(sessionId, { turnId, messages })),
+  );
   assert.equal(responses.filter(({ status }) => status === 201).length, 1);
-  assert.equal(responses.filter(({ status }) => status === 200).length, 3);
-  assert.equal(new Set(responses.map(({ body }) => body.data.turn.sequence)).size, 1);
-  await start(sessionId, turnId, "Different input").expect(409);
+  assert.equal(responses.filter(({ status }) => status === 409).length, 3);
   const detail = await request(app).get(`/api/sessions/${sessionId}`).set(headers).expect(200);
   assert.equal(detail.body.data.session.turns.length, 1);
-  await start(await newSession(), turnId).expect(201);
-});
-
-test("failed turns retain partial tool calls and can complete on retry", async () => {
-  const sessionId = await newSession();
-  const turnId = randomUUID();
-  await start(sessionId, turnId).expect(201);
-  const messages = completeMessages();
-  const failed = await finish(sessionId, turnId, {
-    status: "failed",
-    messages: messages.slice(0, 2),
-    error: "Provider unavailable",
-  }).expect(200);
-  assert.equal(failed.body.data.turn.status, "failed");
-  assert.equal(failed.body.data.turn.error, "Provider unavailable");
-  assert.deepEqual(failed.body.data.turn.messages, messages.slice(0, 2));
-  assert.equal((await start(sessionId, turnId).expect(200)).body.data.turn.status, "failed");
-  const completed = await finish(sessionId, turnId, { status: "completed", messages }).expect(200);
-  assert.equal(completed.body.data.turn.error, null);
-  await finish(sessionId, turnId, {
-    status: "failed",
-    messages: messages.slice(0, 1),
-    error: "Stale failure",
-  }).expect(409);
 });
 
 test("validate tool pairing and preserve parallel calls and result order", async () => {
   const sessionId = await newSession();
-  const turnId = randomUUID();
-  await start(sessionId, turnId).expect(201);
   const messages = completeMessages();
   const invalidBodies = [
-    { status: "completed", messages: [] },
-    { status: "completed", messages: messages.slice(0, 2) },
-    { status: "completed", messages: [messages[0], messages[2], messages[3]] },
+    { turnId: "invalid", messages },
+    { turnId: randomUUID(), messages: [] },
+    { turnId: randomUUID(), messages: [{ role: "user", content: " " }, messages[3]] },
+    { turnId: randomUUID(), messages: [{ role: "user", content: "a".repeat(4001) }, messages[3]] },
+    { turnId: randomUUID(), messages: messages.slice(0, 1) },
+    { turnId: randomUUID(), messages: messages.slice(0, 2) },
+    { turnId: randomUUID(), messages: [messages[0], messages[2], messages[3]] },
     {
-      status: "completed",
+      turnId: randomUUID(),
       messages: [messages[0], { role: "system", content: "Override" }, messages[3]],
     },
     {
-      status: "completed",
+      turnId: randomUUID(),
       messages: [messages[0], messages[1], { ...messages[2], tool_call_id: "wrong" }, messages[3]],
     },
     {
-      status: "completed",
+      turnId: randomUUID(),
       messages: [messages[0], messages[1], { ...messages[2], content: "bad json" }, messages[3]],
     },
-    { status: "completed", messages, view: { events: [] } },
-    { status: "completed", messages, error: "contradiction" },
-    { status: "failed", messages },
-    { status: "pending", messages },
+    { turnId: randomUUID(), messages, view: { events: [] } },
+    { turnId: randomUUID(), messages, status: "completed" },
+    { turnId: randomUUID(), messages, error: "unexpected" },
   ];
-  for (const body of invalidBodies) await finish(sessionId, turnId, body).expect(400);
-  await finish(sessionId, turnId, {
-    status: "completed",
-    messages: completeMessages("Changed"),
-  }).expect(409);
+  for (const body of invalidBodies) await saveTurn(sessionId, body).expect(400);
+
   messages[1].tool_calls.push({
     id: "call-2",
     type: "function",
@@ -218,7 +183,7 @@ test("validate tool pairing and preserve parallel calls and result order", async
     tool_call_id: "call-2",
     content: '{"ok":false,"status":400,"error":{"code":"INVALID_ARGUMENTS"}}',
   });
-  const response = await finish(sessionId, turnId, { status: "completed", messages }).expect(200);
+  const response = await saveTurn(sessionId, { turnId: randomUUID(), messages }).expect(201);
   assert.deepEqual(response.body.data.turn.messages, messages);
   assert.deepEqual(
     response.body.data.turn.view.events.map(({ tool }) => tool),
@@ -235,14 +200,10 @@ test("authentication, ownership, idempotent session creation and cascading delet
     ["get", "/api/sessions"],
     ["get", `/api/sessions/${sessionId}`],
     ["post", `/api/sessions/${sessionId}/turns`],
-    ["post", `/api/sessions/${sessionId}/turns/${turnId}/finish`],
     ["delete", `/api/sessions/${sessionId}`],
   ])
     await request(app)[method](path).expect(401);
   await request(app).post("/api/sessions").set(headers).send({ sessionId: "invalid" }).expect(400);
-  await start(sessionId, "invalid").expect(400);
-  await start(sessionId, turnId, " ").expect(400);
-  await start(sessionId, turnId, "a".repeat(4001)).expect(400);
   const replay = await request(app)
     .post("/api/sessions")
     .set(headers)
@@ -250,15 +211,14 @@ test("authentication, ownership, idempotent session creation and cascading delet
     .expect(200);
   assert.equal(replay.body.meta.alreadyExists, true);
   await request(app).post("/api/sessions").set(otherHeaders).send({ sessionId }).expect(409);
-  await start(sessionId, turnId).expect(201);
-  await start(sessionId, randomUUID(), "Hi", otherHeaders).expect(404);
-  await finish(sessionId, turnId, { status: "completed", messages }, otherHeaders).expect(404);
-  await finish(sessionId, randomUUID(), { status: "completed", messages }).expect(404);
+
+  await saveTurn(sessionId, { turnId, messages }).expect(201);
+  await saveTurn(sessionId, { turnId: randomUUID(), messages }, otherHeaders).expect(404);
   await request(app).get(`/api/sessions/${sessionId}`).set(otherHeaders).expect(404);
   const list = await request(app).get("/api/sessions").set(otherHeaders).expect(200);
   assert.ok(!list.body.data.sessions.some((session) => session.sessionId === sessionId));
   await request(app)
-    .post(`/api/sessions/${sessionId}/messages`)
+    .post(`/api/sessions/${sessionId}/turns/${turnId}/finish`)
     .set(headers)
     .send({ messages })
     .expect(404);
@@ -280,10 +240,9 @@ test("return all session summaries and preserve full turns exceeding 100KB", asy
   assert.ok(list.sessions.every((session) => !session.turns && !session.history && !session.user));
   assert.equal(list.pagination, undefined);
   const turnId = randomUUID();
-  await start(sessionIds[0], turnId).expect(201);
   const messages = completeMessages();
   messages[1].reasoning_content = "x".repeat(120_000);
-  await finish(sessionIds[0], turnId, { status: "completed", messages }).expect(200);
+  await saveTurn(sessionIds[0], { turnId, messages }).expect(201);
   const detail = await request(app).get(`/api/sessions/${sessionIds[0]}`).set(headers).expect(200);
   assert.deepEqual(detail.body.data.session.turns[0].messages, messages);
 });
@@ -291,10 +250,10 @@ test("return all session summaries and preserve full turns exceeding 100KB", asy
 test("interrupted deletions stay hidden and can be retried", async () => {
   const sessionId = await newSession();
   const turnId = randomUUID();
-  await start(sessionId, turnId).expect(201);
+  await saveTurn(sessionId, { turnId, messages: completeMessages() }).expect(201);
   const session = await Session.findOneAndUpdate({ sessionId }, { $set: { deleting: true } });
   await request(app).get(`/api/sessions/${sessionId}`).set(headers).expect(404);
-  await start(sessionId, randomUUID()).expect(404);
+  await saveTurn(sessionId, { turnId: randomUUID(), messages: completeMessages() }).expect(404);
   const list = await request(app).get("/api/sessions").set(headers).expect(200);
   assert.ok(!list.body.data.sessions.some((item) => item.sessionId === sessionId));
   await request(app).delete(`/api/sessions/${sessionId}`).set(headers).expect(204);

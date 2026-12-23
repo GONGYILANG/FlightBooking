@@ -1,16 +1,14 @@
 import { Router } from "express";
 import { authenticate } from "../middleware/authenticate.js";
 import {
-  startTurn,
-  finishTurn,
+  createTurn,
   createSession,
   deleteSessionForUser,
   getSessionForUser,
   listSessionsForUser,
 } from "../services/sessionService.js";
 import {
-  validateStartTurn,
-  validateFinishTurn,
+  validateCreateTurn,
   validateCreateSession,
   validateSessionId,
 } from "../validators/sessionValidators.js";
@@ -51,35 +49,15 @@ router.post(
   "/:sessionId/turns",
   authenticate,
   validateSessionId,
-  validateStartTurn,
+  validateCreateTurn,
   async (request, response) => {
-    const result = await startTurn({
+    const result = await createTurn({
       userId: request.user._id,
       sessionId: request.params.sessionId,
       ...request.validatedBody,
     });
-    response.status(result.alreadyExists ? 200 : 201).json({
+    response.status(201).json({
       data: { turn: result.turn },
-      meta: { alreadyExists: result.alreadyExists },
-    });
-  },
-);
-
-router.post(
-  "/:sessionId/turns/:turnId/finish",
-  authenticate,
-  validateSessionId,
-  validateFinishTurn,
-  async (request, response) => {
-    const result = await finishTurn({
-      userId: request.user._id,
-      sessionId: request.params.sessionId,
-      turnId: request.params.turnId,
-      ...request.validatedBody,
-    });
-    response.json({
-      data: { turn: result.turn },
-      meta: { alreadyCompleted: result.alreadyCompleted },
     });
   },
 );

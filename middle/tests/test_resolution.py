@@ -170,10 +170,8 @@ class BackendClientTests(unittest.TestCase):
             (lambda: client.create_session(session_id, "jwt"), "POST", "/api/sessions", {"sessionId": session_id}),
             (lambda: client.list_sessions("jwt"), "GET", "/api/sessions", None),
             (lambda: client.get_session(session_id, "jwt"), "GET", base, None),
-            (lambda: client.start_turn(session_id, turn_id, "Hello", "jwt"), "POST", base + "/turns",
-             {"turnId": turn_id, "message": "Hello"}),
-            (lambda: client.finish_turn(session_id, turn_id, messages, "jwt", status="failed", error="Stopped"),
-             "POST", base + f"/turns/{turn_id}/finish", {"status": "failed", "messages": messages, "error": "Stopped"}),
+            (lambda: client.save_turn(session_id, turn_id, messages, "jwt"), "POST", base + "/turns",
+             {"turnId": turn_id, "messages": messages}),
             (lambda: client.delete_session(session_id, "jwt"), "DELETE", base, None),
         ]
         for invoke, method, path, body in cases:

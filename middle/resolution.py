@@ -345,24 +345,18 @@ class BackendClient:
     def get_session(self, session_id: str, access_token: str) -> BackendResponse:
         return self._request("GET", f"/api/sessions/{session_id}", access_token=access_token)
 
-    def start_turn(
-        self, session_id: str, turn_id: str, message: str, access_token: str,
+    def save_turn(
+        self,
+        session_id: str,
+        turn_id: str,
+        messages: list[dict[str, Any]],
+        access_token: str,
     ) -> BackendResponse:
         return self._request(
-            "POST", f"/api/sessions/{session_id}/turns",
-            json_body={"turnId": turn_id, "message": message}, access_token=access_token,
-        )
-
-    def finish_turn(
-        self, session_id: str, turn_id: str, messages: list[dict[str, Any]],
-        access_token: str, *, status: str = "completed", error: str | None = None,
-    ) -> BackendResponse:
-        body: dict[str, Any] = {"status": status, "messages": messages}
-        if error is not None:
-            body["error"] = error
-        return self._request(
-            "POST", f"/api/sessions/{session_id}/turns/{turn_id}/finish",
-            json_body=body, access_token=access_token,
+            "POST",
+            f"/api/sessions/{session_id}/turns",
+            json_body={"turnId": turn_id, "messages": messages},
+            access_token=access_token,
         )
 
     def delete_session(self, session_id: str, access_token: str) -> BackendResponse:

@@ -51,22 +51,8 @@ export function validateSessionId(request, _response, next) {
   return next();
 }
 
-export function validateStartTurn(request, _response, next) {
-  const body = requestBody(request);
-  const fields = [];
-  rejectUnknownFields(body, new Set(["turnId", "message"]), fields);
-  const turnId = parseUuid(body.turnId, "turnId", fields);
-  const message = typeof body.message === "string" ? body.message.trim() : "";
-  if (!message || message.length > 4000) {
-    fields.push({ field: "message", message: "message must contain 1 to 4000 characters" });
-  }
-  if (fields.length) throw invalidRequest(fields);
-  request.validatedBody = { turnId, message };
-  next();
-}
-
 // Validate at the persistence boundary; keep SDK/provider extras in messages intact.
-function turnView(messages, status) {
+function turnView(messages) {
   function invalid(message) {
     throw invalidRequest([{ field: "messages", message }]);
   }
@@ -132,38 +118,26 @@ function turnView(messages, status) {
     last.role === "assistant" && !last.tool_calls?.length && typeof last.content === "string"
       ? last.content.trim()
       : null;
-  if (status === "completed" && (pending.size || !finalText)) {
+  if (pending.size || !finalText) {
     invalid("A completed turn must resolve every tool call and end with assistant text");
   }
-  return { userMessage: first.content, assistantMessage: finalText || null, events: toTurnEvents(messages) };
+  return {
+    userMessage: first.content.trim(),
+    assistantMessage: finalText,
+    events: toTurnEvents(messages),
+  };
 }
 
-export function validateFinishTurn(request, _response, next) {
+export function validateCreateTurn(request, _response, next) {
   const body = requestBody(request);
   const fields = [];
-  request.params.turnId = parseUuid(request.params.turnId, "turnId", fields);
-  rejectUnknownFields(body, new Set(["status", "messages", "error"]), fields);
-  if (!["completed", "failed"].includes(body.status)) {
-    fields.push({ field: "status", message: "status must be completed or failed" });
-  }
-  if (
-    body.status === "failed" &&
-    (typeof body.error !== "string" || !body.error.trim() || body.error.length > 2000)
-  ) {
-    fields.push({
-      field: "error",
-      message: "A failed turn needs an error of 1 to 2000 characters",
-    });
-  }
-  if (body.status === "completed" && body.error != null) {
-    fields.push({ field: "error", message: "A completed turn cannot have an error" });
-  }
+  rejectUnknownFields(body, new Set(["turnId", "messages"]), fields);
+  const turnId = parseUuid(body.turnId, "turnId", fields);
   if (fields.length) throw invalidRequest(fields);
   request.validatedBody = {
-    status: body.status,
+    turnId,
     messages: body.messages,
-    view: turnView(body.messages, body.status),
-    error: body.status === "failed" ? body.error.trim() : null,
+    view: turnView(body.messages),
   };
   next();
 }

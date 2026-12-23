@@ -230,13 +230,12 @@ Run `npm run indexes` from `backend` before enabling these routes in production,
 
 The **Turn DTO** (Data Transfer Object) is produced by `toTurnResponse()` in `backend/src/services/sessionService.js`. It is the shared response structure for `data.session.turns[]` and `data.turn`; internal database fields `session`, `_id`, and `__v` are omitted.
 
-Example completed Turn DTO:
+Example Turn DTO:
 
 ~~~json
 {
   "turnId": "16deaf91-c2aa-48a9-b6cd-14d09ba50af9",
   "sequence": 1,
-  "status": "completed",
   "messages": [
     { "role": "user", "content": "Find flights." },
     {
@@ -263,7 +262,6 @@ Example completed Turn DTO:
       { "tool": "search_flights", "result": { "ok": true, "status": 200, "data": { "flights": [] } } }
     ]
   },
-  "error": null,
   "createdAt": "2026-09-17T09:55:00.000Z",
   "updatedAt": "2026-09-17T09:55:10.000Z"
 }
@@ -271,9 +269,9 @@ Example completed Turn DTO:
 
 `messages` preserves the initial user message, every serialized `response.choices[0].message`, and every tool message, including provider fields such as `reasoning_content`. Serialize Python SDK messages with `model_dump(mode="json")`. Never store bearer tokens in model messages. System instructions belong to the middle layer's model context, outside the per-turn transcript.
 
-`view` is generated and stored by the backend from `messages`; callers do not submit a second copy. It contains user text, final assistant text (or `null`), and ordered `{tool, result}` attachments for `ChatEventCards`. Tool IDs and arguments remain in `messages`, outside `view.events`.
+`view` is generated and stored by the backend from `messages`; callers do not submit a second copy. It contains user text, final assistant text, and ordered `{tool, result}` attachments for `ChatEventCards`. Tool IDs and arguments remain in `messages`, outside `view.events`.
 
-Airport cards omit empty results and duplicate IATA codes within a turn. Session reads and completed-turn replays regenerate event cards from the unchanged transcript; historical irrelevant matches remain part of that record. Tool errors and other tool-event types remain visible.
+Airport cards omit empty results and duplicate IATA codes within a turn. Session reads return the stored views; historical irrelevant matches remain part of that record. Tool errors and other tool-event types remain visible.
 
 Sessions and turns have no TTL. Internal MongoDB IDs, owner IDs, sequence counters, and deletion markers are omitted from DTOs.
 
@@ -719,45 +717,17 @@ Successful response (`200`), with Turn contents abbreviated:
 }
 ~~~
 
-| Turn status | Restored contents |
-| --- | --- |
-| `pending` | Initial user input; `assistantMessage: null`, `events: []`, and `error: null`. |
-| `completed` | Complete transcript, final assistant text, event cards, and `error: null`. |
-| `failed` | Available transcript, any completed tool results, and an error description. |
-
 There is no pagination. Empty sessions have `turns: []`. Reading updates `lastAccess`. No client-side turn grouping or event reconstruction is needed.
 
 Invalid UUIDs return `400 INVALID_REQUEST`; missing, deleting, or other-user sessions return `404 SESSION_NOT_FOUND`.
 
 ### `POST /api/sessions/:sessionId/turns`
 
-Persist user input **before** invoking the model or any tools:
+Persist a **completed turn transcript** in one atomic write after model/tool execution finishes:
 
 ~~~json
 {
   "turnId": "16deaf91-c2aa-48a9-b6cd-14d09ba50af9",
-  "message": "Find flights."
-}
-~~~
-
-`turnId` is a canonical UUID; reuse the middle layer's `requestId`. `message` is a nonblank string of 1–4000 characters after trimming. The backend assigns `sequence` and saves:
-
-- `status: "pending"`
-- `messages: [{role: "user", content: <trimmed message>}]`
-- `view: {userMessage: <trimmed message>, assistantMessage: null, events: []}`
-- `error: null`
-
-Returns `201` with `{data: {turn: <Turn DTO>}, meta: {alreadyExists: false}}`, where `<Turn DTO>` is the [Turn DTO defined in Data objects](#session-and-turn). Repeating the same ID and input returns the existing Turn with `200` and `alreadyExists=true`, including its current status and any saved result. It does not reset the Turn. Reusing an ID for different input returns `409 TURN_ID_CONFLICT`. Concurrent repeated creates produce one Turn.
-
-A replayed start is not an execution lock. The middle layer must serialize processing per session and avoid launching another model/tool run merely because a pending record exists.
-
-### `POST /api/sessions/:sessionId/turns/:turnId/finish`
-
-Save the **entire turn transcript** in one atomic Turn update after processing:
-
-~~~json
-{
-  "status": "completed",
   "messages": [
     { "role": "user", "content": "Hello." },
     { "role": "assistant", "content": "How can I help with your flight?" }
@@ -765,27 +735,11 @@ Save the **entire turn transcript** in one atomic Turn update after processing:
 }
 ~~~
 
-Use the actual initial input and include every intervening assistant/tool message when tools were called. `messages` must contain 1–100 objects and start with the unchanged user input. Subsequent roles are `assistant` and `tool`. Assistant content is a string or `null`; function calls carry unique IDs, names, and argument strings. Arguments are preserved verbatim, including invalid argument JSON when a tool returned a validation error.
+`turnId` is a canonical UUID (reusing the middle layer's `requestId`). `messages` must contain 1–100 objects and start with the nonblank user input (1–4000 characters). Subsequent roles are `assistant` and `tool`. Assistant content is a string or `null`; function calls carry unique IDs, names, and argument strings. Arguments are preserved verbatim, including invalid argument JSON when a tool returned a validation error.
 
-Each tool message must reference an unanswered call and contain a JSON-encoded result object. Results for multiple calls may arrive in any order, but all pending calls must be answered before the next assistant message. Completed transcripts must end with nonblank assistant text and no unanswered calls. The backend derives `view.events` in tool-result order.
+Each tool message must reference an unanswered call and contain a JSON-encoded result object. Results for multiple calls may arrive in any order, but all pending calls must be answered before the next assistant message. Every persisted transcript must end with nonblank assistant text and no unanswered calls. The backend allocates `sequence`, derives `view` (`userMessage`, `assistantMessage`, and `events` in tool-result order), sets the session title on `sequence === 1`, and refreshes `lastAccess`.
 
-To record a known failure, submit the available transcript and a short error:
-
-~~~json
-{
-  "status": "failed",
-  "messages": [{ "role": "user", "content": "Find flights." }],
-  "error": "The model provider could not complete this turn."
-}
-~~~
-
-Failed transcripts may end with unanswered tool calls. `error` is required for failures (1–2000 characters), and absent or `null` for completion. A hard crash before this request leaves the initial `pending` record, identifying an unfinished turn. Pending does not prove a worker is still running.
-
-Returns `200` with `{data: {turn: <Turn DTO>}, meta: {alreadyCompleted: false}}`, where `<Turn DTO>` is the [Turn DTO defined in Data objects](#session-and-turn). Completed Turns are immutable: the identical result returns `200` and `alreadyCompleted=true`; a different result or stale failure returns `409 TURN_ALREADY_COMPLETED`. Pending and failed Turns can receive a final result, allowing completion with the same ID after a deliberate retry. Failed snapshots can be replaced; the middle layer remains responsible for serialized retries.
-
-Missing Turns return `404 TURN_NOT_FOUND`. Changed original input returns `409 TURN_ID_CONFLICT`. Invalid transcripts return `400 INVALID_REQUEST`. Saving or replaying a Turn updates the parent Session's `lastAccess`.
-
-This strategy records the start and final result, not each intermediate side effect. A provider/process failure after booking creation does not undo that booking; preserve its existing booking idempotency key when retrying.
+Returns `201` with `{data: {turn: <Turn DTO>}}`, where `<Turn DTO>` is the [Turn DTO defined in Data objects](#session-and-turn). Reusing an existing `turnId` within the same session returns `409 TURN_ID_CONFLICT`. Missing or other-user sessions return `404 SESSION_NOT_FOUND`. Invalid transcripts or unknown body fields return `400 INVALID_REQUEST`.
 
 ### `DELETE /api/sessions/:sessionId`
 
@@ -795,14 +749,13 @@ Permanently deletes the owner's session and associated Turns. Returns `204`, als
 
 The middle-layer sequence is:
 
-1. Create/reuse the Session through `POST /api/sessions`.
-2. Start the Turn with `turnId=requestId`, and wait for persistence before executing tools.
-3. Keep the complete turn transcript in memory during the model/tool loop.
-4. Save success or known failure through `POST /api/sessions/:sessionId/turns/:turnId/finish`.
-5. Restore the sidebar from `GET /api/sessions` and each conversation from `GET /api/sessions/:sessionId`; return ordered views/statuses to the browser.
-6. Reconstruct model context from completed transcripts and system instructions. Handle pending/failed turns explicitly rather than blindly sending unfinished tool chains to the model.
+1. Acquire the per-user/session lock and fetch existing history through `GET /api/sessions/:sessionId` (`404` starts an empty history without creating an empty session upfront).
+2. Reconstruct model context from current system instructions and all saved turns' `messages` in sequence order.
+3. Run the model/tool loop in memory. If the model fails, discard the turn without writing to the backend and return `502` (warning the user to check **My trips** if `create_booking` or `cancel_booking` already succeeded during the turn).
+4. On completion, create the session through `POST /api/sessions` if it does not yet exist, then persist the full turn transcript in one call via `POST /api/sessions/:sessionId/turns`.
+5. Restore the sidebar from `GET /api/sessions` and each conversation from `GET /api/sessions/:sessionId`; return ordered views to the browser.
 
-FastAPI implements `GET /api/chat/sessions` and `GET /api/chat/sessions/{sessionId}` (browser proxy paths `/chat-api/chat/sessions` and `/chat-api/chat/sessions/{sessionId}`). They return summaries and ordered views/statuses without raw model messages. Chat processing and deletion use these REST persistence APIs. The frontend loads its sidebar and conversation history through these routes, renders `Turn.view` directly, and refreshes saved state after sending. See [the middle-layer README](../middle/README.md) for pending/failed retry behavior and the single-worker execution requirement.
+FastAPI implements `GET /api/chat/sessions` and `GET /api/chat/sessions/{sessionId}` (browser proxy paths `/chat-api/chat/sessions` and `/chat-api/chat/sessions/{sessionId}`). They return summaries and ordered turn views (`turnId`, `sequence`, `view`, `createdAt`, `updatedAt`) without raw model messages. See [the middle-layer README](../middle/README.md) for the single-worker execution requirement.
 
 ## Administration API
 
