@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { ApiError, deleteChat, getChatSession, listChatSessions, sendChat } from '../api.ts'
+import { deleteChat, getChatSession, listChatSessions, sendChat } from '../api.ts'
 import { errorMessage } from '../lib.ts'
 import type { ChatSession, ChatTurn } from '../types'
 
@@ -14,22 +14,26 @@ export const useChatStore = defineStore('chat', () => {
   const listError = ref('')
   const initialized = ref(false)
 
-  // ===== 2. Active conversation (title, turns, and load state for the current window only) =====
+  // ===== 2. Active conversation (turns, derived title, and load state for the current window) =====
   const currentId = ref('')
-  const currentTitle = ref('')
   const turns = ref<ChatTurn[]>([])
   const loadingHistory = ref(false)
   const historyLoaded = ref(false)
   const historyError = ref('')
-
-  // ===== 3. Mutation locks =====
-  const sending = ref(false)
-  const deleting = ref(false)
+  const sendError = ref('')
 
   // Whether the active session exists on the server (false for an unsaved local draft).
   const isPersisted = computed(() =>
     sessions.value.some((item) => item.sessionId === currentId.value),
   )
+
+  // Title always comes from server `sessions` (via loadSessions), falling back to draft label.
+  const currentTitle = computed(() => {
+    if (!currentId.value) return ''
+    return (
+      sessions.value.find((item) => item.sessionId === currentId.value)?.title ?? 'New conversation'
+    )
+  })
 
   // Sidebar items: temporarily pin an unsaved local draft at the top without mutating `sessions`.
   const sidebarSessions = computed(() =>
@@ -38,26 +42,22 @@ export const useChatStore = defineStore('chat', () => {
       : sessions.value,
   )
 
+  // ===== 3. Mutation locks & readiness =====
+  const sending = ref(false)
+  const deleting = ref(false)
+
   // Lock navigation and mutations while sending or deleting.
   const busy = computed(() => sending.value || deleting.value)
 
-  // Active conversation is interactive (not loading, no history error, not busy).
-  const ready = computed(() =>
+  // Allow new messages when a conversation is active, history is loaded, and nothing is busy.
+  const canSend = computed(() =>
     Boolean(
       currentId.value &&
+      historyLoaded.value &&
       !historyError.value &&
       !busy.value &&
       !loadingSessions.value &&
       !loadingHistory.value,
-    ),
-  )
-
-  // Allow new messages only after history loads and no turn is still pending.
-  const canSend = computed(() =>
-    Boolean(
-      ready.value &&
-      historyLoaded.value &&
-      !turns.value.some((turn) => turn.status === 'pending'),
     ),
   )
 
@@ -70,24 +70,10 @@ export const useChatStore = defineStore('chat', () => {
   /** Clear the active conversation window without touching the sidebar list. */
   function resetActive() {
     currentId.value = ''
-    currentTitle.value = ''
     turns.value = []
     historyLoaded.value = false
     historyError.value = ''
-  }
-
-  /** Sync a full server session snapshot into the active window. */
-  function applySession(session: ChatSession) {
-    // Keep any unconfirmed local turn not yet saved on the server so retry reuses its requestId.
-    const unconfirmed = turns.value.filter(
-      (turn) =>
-        turn.delivery === 'unconfirmed' &&
-        !session.turns.some((saved) => saved.turnId === turn.turnId),
-    )
-    currentTitle.value = session.title
-    turns.value = [...session.turns, ...unconfirmed]
-    historyLoaded.value = true
-    historyError.value = ''
+    sendError.value = ''
   }
 
   /** Start a new local draft, or reuse the current one if it is already an empty draft. */
@@ -97,10 +83,10 @@ export const useChatStore = defineStore('chat', () => {
     loadingHistory.value = false
     if (currentId.value && !isPersisted.value && !turns.value.length) return
     currentId.value = crypto.randomUUID()
-    currentTitle.value = 'New conversation'
     turns.value = []
     historyLoaded.value = true
     historyError.value = ''
+    sendError.value = ''
   }
 
   /** Fetch sidebar summaries from the server and replace `sessions` directly. */
@@ -134,12 +120,12 @@ export const useChatStore = defineStore('chat', () => {
 
     const switching = id !== currentId.value
     currentId.value = id
-    currentTitle.value = summary.title
     if (switching) {
       turns.value = []
       historyLoaded.value = false
     }
     historyError.value = ''
+    sendError.value = ''
 
     // Cancel any previous history request so an older response cannot overwrite a newer selection.
     historyController?.abort()
@@ -149,7 +135,9 @@ export const useChatStore = defineStore('chat', () => {
     try {
       const { session } = await getChatSession(id, controller.signal)
       if (controller.signal.aborted) return
-      applySession(session)
+      turns.value = [...session.turns]
+      historyLoaded.value = true
+      historyError.value = ''
     } catch (reason) {
       if (controller.signal.aborted) return
       historyError.value = errorMessage(reason)
@@ -172,86 +160,43 @@ export const useChatStore = defineStore('chat', () => {
     else createConversation()
   }
 
-  /** Allow retrying only the latest failed or locally unconfirmed turn (server-pending turns must refresh). */
-  function canRetry(turnId: string) {
-    const last = turns.value.at(-1)
-    return Boolean(
-      ready.value &&
-      last?.turnId === turnId &&
-      (last.status === 'failed' || last.delivery === 'unconfirmed') &&
-      !turns.value.some((item) => item.turnId !== turnId && item.status === 'pending'),
-    )
-  }
-
   /**
-   * Send a user message (or retry idempotently with an existing requestId):
+   * Send a user message:
    * 1. Optimistically append the user's turn.
    * 2. Submit to the AI middle layer.
-   * 3. On failure only, query GET /chat/sessions/:id to reconcile in case the server saved a turn.
+   * 3. On success, fill the reply and refresh the sidebar; on failure, roll back and surface `sendError`.
    */
-  async function send(text: string, retryRequestId?: string) {
+  async function send(text: string) {
     const content = text.trim()
-    if (!currentId.value || !content) return
-    if (retryRequestId ? !canRetry(retryRequestId) : !canSend.value) return
+    if (!content || !canSend.value) return
 
     const sessionId = currentId.value
     const scope = generation
-    const requestId = retryRequestId ?? crypto.randomUUID()
+    const requestId = crypto.randomUUID()
 
-    let turn = turns.value.find((item) => item.turnId === requestId)
-    if (!turn) {
-      turns.value.push({
-        turnId: requestId,
-        status: 'pending',
-        error: null,
-        view: { userMessage: content, assistantMessage: null, events: [] },
-      })
-      // Read back through the reactive array so subsequent mutations trigger Vue updates.
-      turn = turns.value.at(-1)!
-    }
-    turn.delivery = 'sending'
-    turn.error = null
-    if (!isPersisted.value) currentTitle.value = content.slice(0, 80)
+    turns.value.push({
+      turnId: requestId,
+      view: { userMessage: content, assistantMessage: null, events: [] },
+    })
+    // Read back through the reactive array so subsequent mutations trigger Vue updates.
+    const turn = turns.value.at(-1)!
 
     sending.value = true
+    sendError.value = ''
     historyController?.abort()
     loadingHistory.value = false
     try {
       const reply = await sendChat(content, sessionId, requestId)
       if (scope !== generation) return
-      turn.status = 'completed'
       turn.view = { userMessage: content, assistantMessage: reply.message, events: reply.events }
-      delete turn.delivery
+      await loadSessions()
     } catch (reason) {
       if (scope !== generation) return
-      // A failed HTTP call does not prove the server failed to execute; check server state.
-      turn.status = 'pending'
-      turn.delivery = 'unconfirmed'
-      turn.error = errorMessage(reason)
-      try {
-        const { session } = await getChatSession(sessionId)
-        if (scope === generation) applySession(session)
-      } catch (checkError) {
-        // A 404 is expected when the first message of an unsaved draft failed offline.
-        const unsavedNotFound =
-          checkError instanceof ApiError && checkError.status === 404 && !isPersisted.value
-        if (scope === generation && !unsavedNotFound) {
-          historyError.value =
-            'Unable to check the saved conversation. Refresh before sending again.'
-        }
-      }
+      turns.value = turns.value.filter((item) => item.turnId !== requestId)
+      sendError.value = errorMessage(reason)
     } finally {
-      if (scope === generation) {
-        await loadSessions()
-        if (scope === generation) sending.value = false
-      }
+      if (scope === generation) sending.value = false
     }
-  }
-
-  /** Resend a failed/unconfirmed turn using its original requestId for backend idempotency. */
-  async function retry(turnId: string) {
-    const turn = turns.value.find((item) => item.turnId === turnId)
-    if (turn) await send(turn.view.userMessage, turnId)
   }
 
   /** Delete the active conversation (skipping the server for untouched drafts), then open another. */
@@ -302,11 +247,11 @@ export const useChatStore = defineStore('chat', () => {
     isPersisted,
     historyLoaded,
     historyError,
+    sendError,
     sending,
     deleting,
     busy,
     canSend,
-    canRetry,
     loadingSessions,
     loadingHistory,
     listError,
@@ -315,7 +260,6 @@ export const useChatStore = defineStore('chat', () => {
     createConversation,
     select,
     send,
-    retry,
     clearCurrent,
     clearAll,
   }

@@ -103,10 +103,7 @@ export interface ChatTurn {
   turnId: string
   // Only the server assigns ordering keys; optimistic messages have no sequence yet.
   sequence?: number
-  status: 'pending' | 'completed' | 'failed'
   view: { userMessage: string; assistantMessage: string | null; events: ChatEvent[] }
-  error: string | null
-  delivery?: 'sending' | 'unconfirmed'
 }
 
 export interface ChatSession {

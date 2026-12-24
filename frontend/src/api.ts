@@ -181,7 +181,6 @@ export function sendChat(message: string, sessionId: string, requestId: string) 
     sessionId: string
     requestId: string
     message: string
-    replayed: boolean
     events: ChatEvent[]
   }>(
     '/chat-api/chat',

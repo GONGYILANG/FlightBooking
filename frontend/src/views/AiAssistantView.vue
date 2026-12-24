@@ -82,9 +82,9 @@ watch(
   [
     () => chat.currentId,
     () => chat.turns.length,
-    () => chat.turns.at(-1)?.status,
     () => chat.loadingHistory,
     () => chat.sending,
+    () => chat.sendError,
   ],
   async () => {
     followLatest = true
@@ -117,36 +117,38 @@ watch(
       <div class="grid min-h-0 min-w-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto]">
         <header
           class="flex items-center justify-between gap-3 border-b border-slate-200
-           px-4 py-5 lg:px-8"
+           px-4 py-2 lg:px-8"
         >
-          <div class="min-w-0">
-            <div class="flex items-center gap-3">
-              <ElButton
-                class="size-11! p-0! md:hidden!"
-                :icon="Menu"
-                aria-label="Toggle conversations"
-                :aria-expanded="sidebarOpen"
-                @click="sidebarOpen = true"
-              />
-              <ElButton
-                class="m-0! hidden! size-11! p-0! md:inline-flex!"
-                :icon="Menu"
-                :aria-label="sidebarCollapsed ? 'Show conversations' : 'Hide conversations'"
-                :aria-expanded="!sidebarCollapsed"
-                aria-controls="conversation-sidebar"
-                @click="sidebarCollapsed = !sidebarCollapsed"
-              />
-              <h1 class="text-xl font-semibold tracking-tight sm:text-2xl">AI Assistant</h1>
+          <div class="flex min-w-0 items-center gap-2.5">
+            <ElButton
+              class="size-9! shrink-0 p-0! md:hidden!"
+              :icon="Menu"
+              aria-label="Toggle conversations"
+              :aria-expanded="sidebarOpen"
+              @click="sidebarOpen = true"
+            />
+            <ElButton
+              class="m-0! hidden! size-9! shrink-0 p-0! md:inline-flex!"
+              :icon="Menu"
+              :aria-label="sidebarCollapsed ? 'Show conversations' : 'Hide conversations'"
+              :aria-expanded="!sidebarCollapsed"
+              aria-controls="conversation-sidebar"
+              @click="sidebarCollapsed = !sidebarCollapsed"
+            />
+            <div class="flex min-w-0 flex-col sm:flex-row sm:items-baseline sm:gap-2.5">
+              <h1 class="shrink-0 text-base font-semibold tracking-tight sm:text-lg">
+                AI Assistant
+              </h1>
+              <p class="truncate text-xs text-slate-500">
+                {{ chat.sending ? 'Waiting for assistant…' : (chat.currentTitle || 'Your conversations') }}
+              </p>
             </div>
-            <p class="mt-2 truncate text-xs text-slate-500">
-              {{ chat.sending ? 'Waiting for assistant…' : (chat.currentTitle || 'Your conversations') }}
-            </p>
           </div>
           <div class="flex shrink-0 gap-1">
             <ElButton
               text
               :icon="RefreshCw"
-              class="m-0! size-11! p-0!"
+              class="m-0! size-9! p-0!"
               aria-label="Refresh conversation"
               :disabled="chat.busy || chat.loadingHistory || chat.loadingSessions"
               @click="chat.initialize()"
@@ -154,7 +156,7 @@ watch(
             <ElButton
               text
               :icon="Trash2"
-              class="m-0! size-11! p-0! sm:w-auto! sm:px-3!"
+              class="m-0! size-9! p-0! sm:w-auto! sm:px-2.5!"
               aria-label="Delete conversation"
               :loading="chat.deleting"
               :disabled="!chat.currentId || chat.busy || chat.loadingHistory || chat.loadingSessions"
@@ -235,16 +237,12 @@ watch(
                     v-if="turn.view.events.length"
                     :events="turn.view.events"
                     :passengers="passengersFor(index)"
-                    :interactive="
-                      turn.status === 'completed' &&
-                      turn.turnId === chat.turns.at(-1)?.turnId &&
-                      chat.canSend
-                    "
+                    :interactive="turn.turnId === chat.turns.at(-1)?.turnId && chat.canSend"
                     @quick="submit"
                   />
                 </div>
                 <p
-                  v-if="turn.delivery === 'sending'"
+                  v-if="chat.sending && index === chat.turns.length - 1"
                   class="flex items-center gap-2 text-sm text-slate-500"
                   role="status"
                 >
@@ -254,28 +252,15 @@ watch(
                     aria-hidden="true"
                   />Assistant is working…
                 </p>
-                <template v-else-if="turn.status !== 'completed'">
-                  <ElAlert
-                    :title="turn.status === 'failed' ? 'Reply failed' : 'Reply not confirmed'"
-                    :description="
-                      turn.error ??
-                      'This turn is unfinished. Refresh to check for a saved reply. ' +
-                        'Check your trips before repeating a booking.'
-                    "
-                    :type="turn.status === 'failed' ? 'error' : 'warning'"
-                    :closable="false"
-                    role="status"
-                  />
-                  <ElButton
-                    v-if="chat.canRetry(turn.turnId)"
-                    class="justify-self-start"
-                    text
-                    type="primary"
-                    @click="chat.retry(turn.turnId)"
-                    >Retry message
-                  </ElButton>
-                </template>
               </article>
+              <ElAlert
+                v-if="chat.sendError"
+                :title="chat.sendError"
+                type="error"
+                :closable="false"
+                class="mb-4"
+                role="alert"
+              />
             </template>
           </div>
         </div>
@@ -299,10 +284,6 @@ watch(
             :disabled="!chat.canSend || !input.trim()"
             >Send
           </ElButton>
-          <p class="col-span-full text-xs leading-5 text-slate-500">
-            Messages are saved to your account. AI actions use the same booking rules as the Flights
-            page.
-          </p>
         </ElForm>
       </div>
     </section>

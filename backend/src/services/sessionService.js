@@ -86,20 +86,6 @@ async function ownedSession(userId, sessionId) {
   return session;
 }
 
-async function touchSession(session, turn) {
-  const changes = { lastAccess: new Date() };
-  if (turn.sequence === 1) changes.title = turn.view.userMessage.slice(0, 80);
-  const updated = await Session.updateOne(
-    { _id: session._id, deleting: { $ne: true } },
-    { $set: changes },
-  );
-  if (!updated.matchedCount) {
-    // A concurrent delete can finish before an in-flight turn insert does.
-    await Turn.deleteOne({ _id: turn._id });
-    throw sessionNotFound();
-  }
-}
-
 // Allocates a monotonic sequence number and persists one completed turn in a single write.
 export async function createTurn({ userId, sessionId, turnId, messages, view }) {
   const session = await ownedSession(userId, sessionId);
@@ -130,12 +116,24 @@ export async function createTurn({ userId, sessionId, turnId, messages, view }) 
     }
     throw error;
   }
-  await touchSession(session, turn);
+
+  const changes = { lastAccess: new Date() };
+  if (turn.sequence === 1) changes.title = turn.view.userMessage.slice(0, 80);
+  const updated = await Session.updateOne(
+    { _id: session._id, deleting: { $ne: true } },
+    { $set: changes },
+  );
+  if (!updated.matchedCount) {
+    // A concurrent delete can finish before an in-flight turn insert does.
+    await Turn.deleteOne({ _id: turn._id });
+    throw sessionNotFound();
+  }
+
   return { turn: toTurnResponse(turn) };
 }
 
 export async function deleteSessionForUser({ userId, sessionId }) {
-  // The marker also fences in-flight turn writes through touchSession, so a delete
+  // The marker also fences in-flight turn writes in createTurn, so a delete
   // cannot leave orphan turns. Keep it even though Atlas supports transactions.
   const session = await Session.findOneAndUpdate(
     { sessionId, user: userId },

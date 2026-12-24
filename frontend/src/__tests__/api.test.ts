@@ -136,7 +136,7 @@ test('booking creation sends selected seats and preserves idempotent replay meta
 })
 
 test('chat preserves structured tool events', async () => {
-  mockJson({ sessionId: 'session', requestId: 'request', message: 'Found one.', replayed: false, events: [{ tool: 'search_flights', result: { ok: true, status: 200, data: { flights: [] } } }] })
+  mockJson({ sessionId: 'session', requestId: 'request', message: 'Found one.', events: [{ tool: 'search_flights', result: { ok: true, status: 200, data: { flights: [] } } }] })
   const result = await sendChat('Find a flight', 'session', 'request')
   assert.equal(result.events[0]?.tool, 'search_flights')
 })

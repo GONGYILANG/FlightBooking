@@ -27,14 +27,12 @@ const events = [
     },
   },
 ]
-const savedTurn = (status: ChatTurn['status'] = 'completed'): ChatTurn => ({
+const savedTurn = (sequence = 1): ChatTurn => ({
   turnId: crypto.randomUUID(),
-  sequence: 1,
-  status,
-  error: status === 'failed' ? 'Provider stopped' : null,
+  sequence,
   view: {
     userMessage: 'Find Beijing airports',
-    assistantMessage: status === 'completed' ? 'Choose an airport.' : null,
+    assistantMessage: 'Choose an airport.',
     events,
   },
 })
@@ -64,7 +62,7 @@ function deferred<T>() {
 class Server {
   sessions = new Map<string, ChatSession>()
   posts: Array<{ sessionId: string; requestId: string; message: string }> = []
-  mode = 'ok'
+  mode: 'ok' | 'offline' | 'failed' = 'ok'
   listFails = false
   deleteFails = false
   fetch = async (input: string | URL | Request, init: RequestInit = {}) => {
@@ -98,27 +96,22 @@ class Server {
     const body = JSON.parse(String(init.body))
     this.posts.push(body)
     if (this.mode === 'offline') throw new TypeError('Network offline')
-    const item = this.sessions.get(body.sessionId) ?? session(body.sessionId, [])
-    item.title = body.message
-    const turn: ChatTurn = {
-      ...savedTurn(this.mode === 'failed' ? 'failed' : 'completed'),
-      turnId: body.requestId,
-      sequence: item.turns.length + 1,
-    }
-    turn.view.userMessage = body.message
-    const index = item.turns.findIndex((old) => old.turnId === turn.turnId)
-    if (index >= 0) item.turns[index] = turn
-    else item.turns.push(turn)
-    this.sessions.set(item.sessionId, item)
-    if (this.mode === 'lost') throw new TypeError('Acknowledgement lost')
     if (this.mode === 'failed')
       return json({ detail: { code: 'AI_RESPONSE_ERROR', message: 'Provider stopped' } }, 502)
+    const item = this.sessions.get(body.sessionId) ?? session(body.sessionId, [])
+    if (!item.turns.length) item.title = body.message.slice(0, 80)
+    const turn: ChatTurn = {
+      ...savedTurn(item.turns.length + 1),
+      turnId: body.requestId,
+    }
+    turn.view.userMessage = body.message
+    item.turns.push(turn)
+    this.sessions.set(item.sessionId, item)
     return json({
       sessionId: item.sessionId,
       requestId: turn.turnId,
       message: turn.view.assistantMessage,
       events,
-      replayed: false,
     })
   }
 }
@@ -142,8 +135,8 @@ beforeEach(() => {
 })
 
 test('load current-user summaries and restore ordered Turn.view text and cards', async () => {
-  const first = savedTurn()
-  const second = { ...savedTurn('failed'), sequence: 9 }
+  const first = savedTurn(1)
+  const second = savedTurn(9)
   server.sessions.set('a', session('a', [first, second]))
   server.sessions.set('b', session('b'))
   sessionStorage.setItem('flight-booking-chat', '[{"title":"Wrong account"}]')
@@ -156,8 +149,7 @@ test('load current-user summaries and restore ordered Turn.view text and cards',
     [1, 9],
   )
   assert.deepEqual(chat.turns[0]?.view, first.view)
-  assert.equal(chat.canRetry(first.turnId), false)
-  assert.equal(chat.canRetry(second.turnId), true)
+  assert.equal(chat.canSend, true)
 })
 
 test('sending saves via the middle layer and a fresh store restores without a local transcript', async () => {
@@ -169,7 +161,7 @@ test('sending saves via the middle layer and a fresh store restores without a lo
   await chat.send('Search for two seats')
   assert.equal(server.posts.length, 1)
   assert.equal(chat.isPersisted, true)
-  assert.equal(chat.turns[0]?.status, 'completed')
+  assert.equal(chat.turns[0]?.view.assistantMessage, 'Choose an airport.')
   assert.deepEqual(chat.turns[0]?.view.events, events)
   assert.equal(sessionStorage.getItem('flight-booking-chat'), null)
   setActivePinia(createPinia())
@@ -180,70 +172,24 @@ test('sending saves via the middle layer and a fresh store restores without a lo
   assert.equal(restored.turns[0]?.view.assistantMessage, 'Choose an airport.')
 })
 
-test('latest failed turn retries with its original requestId and restores partial cards', async () => {
-  const failed = savedTurn('failed')
-  server.sessions.set('a', session('a', [failed]))
-  const chat = useChatStore()
-  await chat.initialize()
-  assert.deepEqual(chat.turns[0]?.view.events, events)
-  await chat.retry(failed.turnId)
-  assert.equal(server.posts[0]?.requestId, failed.turnId)
-  assert.equal(chat.turns.length, 1)
-  assert.equal(chat.turns[0]?.status, 'completed')
-})
-
-test('a saved pending turn prevents fresh sends and unsafe retry but can be refreshed', async () => {
-  const pending = savedTurn('pending')
-  server.sessions.set('a', session('a', [pending]))
-  const chat = useChatStore()
-  await chat.initialize()
-  assert.equal(chat.canSend, false)
-  assert.equal(chat.canRetry(pending.turnId), false)
-  await chat.send('Do it again')
-  await chat.retry(pending.turnId)
-  assert.equal(server.posts.length, 0)
-  pending.status = 'completed'
-  pending.view.assistantMessage = 'Saved elsewhere'
-  await chat.initialize()
-  assert.equal(chat.canSend, true)
-  assert.equal(chat.turns[0]?.view.assistantMessage, 'Saved elsewhere')
-})
-
-test('a lost send acknowledgement reloads the committed reply without duplicating a turn', async () => {
-  server.mode = 'lost'
-  const chat = useChatStore()
-  await chat.initialize()
-  await chat.send('Find airports')
-  assert.equal(chat.turns.length, 1)
-  assert.equal(chat.turns[0]?.status, 'completed')
-  assert.equal(chat.turns[0]?.delivery, undefined)
-  assert.equal(chat.canSend, true)
-})
-
-test('an unsaved request keeps its ID for retry and cannot be bypassed by a new message', async () => {
-  server.mode = 'offline'
-  const chat = useChatStore()
-  await chat.initialize()
-  await chat.send('Find airports')
-  const turn = chat.turns[0]!
-  assert.equal(chat.canSend, false)
-  assert.equal(chat.canRetry(turn.turnId), true)
-  server.mode = 'ok'
-  await chat.retry(turn.turnId)
-  assert.equal(server.posts.length, 2)
-  assert.equal(server.posts[0]?.requestId, server.posts[1]?.requestId)
-  assert.equal(chat.turns.length, 1)
-})
-
-test('HTTP failure reloads the stored failed Turn and retains card data', async () => {
+test('502 or network failure rolls back the optimistic turn, surfaces sendError, and allows sending a new message', async () => {
   server.mode = 'failed'
   const chat = useChatStore()
   await chat.initialize()
   await chat.send('Find airports')
-  assert.equal(chat.turns[0]?.status, 'failed')
-  assert.equal(chat.turns[0]?.error, 'Provider stopped')
-  assert.deepEqual(chat.turns[0]?.view.events, events)
-  assert.equal(chat.canRetry(chat.turns[0]!.turnId), true)
+  assert.equal(chat.turns.length, 0)
+  assert.equal(chat.currentTitle, 'New conversation')
+  assert.equal(chat.sendError, 'Provider stopped')
+  assert.equal(chat.canSend, true)
+  assert.equal(server.sessions.size, 0)
+
+  server.mode = 'ok'
+  await chat.send('Find Beijing airports')
+  assert.equal(server.posts.length, 2)
+  assert.notEqual(server.posts[0]?.requestId, server.posts[1]?.requestId)
+  assert.equal(chat.sendError, '')
+  assert.equal(chat.turns.length, 1)
+  assert.equal(chat.turns[0]?.view.assistantMessage, 'Choose an airport.')
 })
 
 test('switching conversations ignores an older detail response even when fetch ignores abort', async () => {
