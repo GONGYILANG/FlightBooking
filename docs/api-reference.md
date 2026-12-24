@@ -1,123 +1,71 @@
 # Flight Booking Backend API Reference
 
-This document describes the HTTP API implemented in `backend/src`.
+HTTP API reference for the Node.js backend (`backend/src`).
 
-The default local base URL is:
+- **Default base URL:** `http://localhost:3000`
+- **Content type:** `Content-Type: application/json`
+- **Request body limit:** `100 KiB` (up to `2 MiB` for `/api/sessions/*`)
 
-```text
-http://localhost:3000
-```
+---
 
-Send the following header with JSON request bodies:
+## Endpoint Overview
 
-```http
-Content-Type: application/json
-```
-
-## API overview
-
-| Area | Method | Path | Authentication |
+| Resource | Method | Path | Auth |
 | --- | --- | --- | --- |
-| Health | `GET` | `/api/health` | No |
-| Authentication | `POST` | `/api/auth/register` | No |
-| Authentication | `POST` | `/api/auth/login` | No |
-| Authentication | `POST` | `/api/auth/logout` | Yes |
-| Authentication | `GET` | `/api/auth/me` | Yes |
-| Airports | `GET` | `/api/airports/search` | No |
-| Airlines | `GET` | `/api/airlines` | No |
-| Flights | `GET` | `/api/flights/search` | No |
-| Flights | `GET` | `/api/flights/:flightId` | No |
-| Bookings | `POST` | `/api/bookings` | Yes |
-| Flights | `GET` | `/api/flights/:flightId/seats` | No |
-| Bookings | `GET` | `/api/bookings/me` | Yes |
-| Bookings | `GET` | `/api/bookings/:bookingId` | Yes |
-| Bookings | `PATCH` | `/api/bookings/:bookingId/cancel` | Yes |
-| Sessions | `POST` | `/api/sessions` | Yes |
-| Sessions | `GET` | `/api/sessions` | Yes |
-| Sessions | `GET` | `/api/sessions/:sessionId` | Yes |
-| Turns | `POST` | `/api/sessions/:sessionId/turns` | Yes |
-| Turns | `POST` | `/api/sessions/:sessionId/turns/:turnId/finish` | Yes |
-| Sessions | `DELETE` | `/api/sessions/:sessionId` | Yes |
-| Administration | `GET` | `/api/admin/users` | Admin |
-| Administration | `GET` | `/api/admin/users/:userId` | Admin |
-| Administration | `PATCH` | `/api/admin/users/:userId/status` | Admin |
-| Administration | `GET` | `/api/admin/bookings` | Admin |
-| Administration | `PATCH` | `/api/admin/bookings/:bookingId/cancel` | Admin |
-| Administration | `GET` | `/api/admin/flights` | Admin |
-| Administration | `GET` | `/api/admin/flights/:flightId` | Admin |
-| Administration | `PATCH` | `/api/admin/flights/:flightId/schedule` | Admin |
-| Administration | `PATCH` | `/api/admin/flights/:flightId` | Admin |
+| Health | `GET` | `/api/health` | Public |
+| Auth | `POST` | `/api/auth/register` | Public |
+| Auth | `POST` | `/api/auth/login` | Public |
+| Auth | `POST` | `/api/auth/logout` | User |
+| Auth | `GET` | `/api/auth/me` | User |
+| Airports | `GET` | `/api/airports/search` | Public |
+| Airlines | `GET` | `/api/airlines` | Public |
+| Flights | `GET` | `/api/flights/search` | Public |
+| Flights | `GET` | `/api/flights/:flightId` | Public |
+| Flights | `GET` | `/api/flights/:flightId/seats` | Public |
+| Bookings | `POST` | `/api/bookings` | User |
+| Bookings | `GET` | `/api/bookings/me` | User |
+| Bookings | `GET` | `/api/bookings/:bookingId` | User |
+| Bookings | `PATCH` | `/api/bookings/:bookingId/cancel` | User |
+| Sessions | `POST` | `/api/sessions` | User |
+| Sessions | `GET` | `/api/sessions` | User |
+| Sessions | `GET` | `/api/sessions/:sessionId` | User |
+| Sessions | `POST` | `/api/sessions/:sessionId/turns` | User |
+| Sessions | `DELETE` | `/api/sessions/:sessionId` | User |
+| Admin | `GET` | `/api/admin/users` | Admin |
+| Admin | `GET` | `/api/admin/users/:userId` | Admin |
+| Admin | `PATCH` | `/api/admin/users/:userId/status` | Admin |
+| Admin | `GET` | `/api/admin/bookings` | Admin |
+| Admin | `PATCH` | `/api/admin/bookings/:bookingId/cancel` | Admin |
+| Admin | `GET` | `/api/admin/flights` | Admin |
+| Admin | `GET` | `/api/admin/flights/:flightId` | Admin |
+| Admin | `PATCH` | `/api/admin/flights/:flightId/schedule` | Admin |
+| Admin | `PATCH` | `/api/admin/flights/:flightId` | Admin |
 
-## Common conventions
+---
 
-### Authentication
+## Conventions
 
-Protected endpoints require a JWT Bearer token:
-
-```http
-Authorization: Bearer <accessToken>
-```
-
-The register and login endpoints issue `accessToken`. Its default lifetime is 24 hours (`JWT_EXPIRES_IN=24h`); selecting Remember me does not extend it. Missing, expired, revoked, or invalid tokens return `401`. Locked or disabled users return `403`.
-
-The server stores each issued raw JWT in `users.tokens` without the `Bearer ` prefix. Every token has an independent random `jti`, so one user can remain signed in on multiple devices. A protected request must pass signature and expiry validation, the token must still be present in `users.tokens`, and the user must have `status=ACTIVE`.
-
-`tokens` is excluded from normal User and administrator responses. The former `tokenVersion` field is not used; users holding older tokens that were never stored in `tokens` must sign in again.
-
-### Time and time zones
-
-- Response timestamps use ISO 8601 UTC strings, for example `2026-12-08T00:30:00.000Z`.
-- Flight `departureDate` is interpreted in the departure airport's local time zone.
-- Searches exclude flights whose departure time is not later than the current server time.
-- `MORNING` means local `00:00` inclusive through `12:00` exclusive.
-- `AFTERNOON` means local `12:00` inclusive through the next `00:00` exclusive.
-
-### Money
-
-- The currency is USD.
-- Public amounts are fixed two-decimal strings such as `"325.00"` to avoid client floating-point errors.
-- `Flight.price` is the current price per seat.
-- `Booking.pricing` is the immutable price snapshot captured when the booking was created.
-
-### Pagination
-
-Paginated endpoints return:
-
-```json
-{
-  "page": 1,
-  "limit": 20,
-  "totalItems": 42,
-  "totalPages": 3
-}
-```
-
-Page numbers start at `1`.
-
-### Error format
-
-Error responses use:
-
-```json
-{
-  "error": {
-    "code": "INVALID_REQUEST",
-    "message": "One or more request parameters are invalid",
-    "details": {
-      "fields": [
-        {
-          "field": "origin",
-          "message": "origin must be a three-letter IATA airport code"
-        }
-      ]
+- **Authentication:** Protected endpoints require `Authorization: Bearer <accessToken>` (24h JWT). Invalid/missing/expired/revoked tokens return `401`. Locked or disabled users return `403 ACCOUNT_NOT_ACTIVE`. Admin endpoints require `role = ADMIN` and `status = ACTIVE` (`403 ADMIN_REQUIRED` otherwise).
+- **Timestamps & Dates:** All timestamps are ISO 8601 UTC strings (e.g. `2026-12-08T00:30:00.000Z`). Flight search dates (`YYYY-MM-DD`) are interpreted in the origin airport's local time zone (`MORNING`: `[00:00, 12:00)`, `AFTERNOON`: `[12:00, 24:00)`).
+- **Money:** Currency is `USD`; amounts are fixed two-decimal strings (e.g. `"380.00"`).
+- **Pagination:** 1-indexed pages returning `{ page, limit, totalItems, totalPages }`.
+- **Error Envelope:**
+  ```json
+  {
+    "error": {
+      "code": "INVALID_REQUEST",
+      "message": "One or more request fields are invalid",
+      "details": {
+        "fields": [{ "field": "origin", "message": "origin must be a three-letter IATA airport code" }]
+      }
     }
   }
-}
-```
+  ```
+  `details.fields` is included only for validation errors.
 
-`details.fields` is present only when body, path, or query validation fails.
+---
 
-## Data objects
+## Data Objects
 
 ### User
 
@@ -131,13 +79,14 @@ Error responses use:
 }
 ```
 
-`status` is `ACTIVE`, `LOCKED`, or `DISABLED`. `role` is `USER` or `ADMIN`; registration always creates a `USER`.
+- `status`: `ACTIVE` | `LOCKED` | `DISABLED`
+- `role`: `USER` | `ADMIN`
 
 ### Airport
 
 ```json
 {
-  "id": "66a1b2c3d4e5f67890123456",
+  "id": "66a1b2c3d4e5f67890120002",
   "iataCode": "PEK",
   "name": "Beijing Capital International Airport",
   "cityName": "Beijing",
@@ -148,52 +97,28 @@ Error responses use:
 
 ### Flight
 
-This is the **full public Flight object** used by the Flight API, produced by `toFlightResponse()` in `backend/src/services/flightService.js`. Search returns these objects in `data.flights[]`; detail returns one at `data.flight`.
-
 ```json
 {
   "id": "66a1b2c3d4e5f67890123456",
   "flightNumber": "CX101",
-  "airline": {
-    "id": "66a1b2c3d4e5f67890120001",
-    "code": "CX",
-    "name": "Cathay Pacific"
-  },
-  "originAirport": {
-    "id": "66a1b2c3d4e5f67890120002",
-    "iataCode": "PEK",
-    "name": "Beijing Capital International Airport",
-    "cityName": "Beijing",
-    "countryCode": "CN",
-    "timezone": "Asia/Shanghai"
-  },
-  "destinationAirport": {
-    "id": "66a1b2c3d4e5f67890120003",
-    "iataCode": "HKG",
-    "name": "Hong Kong International Airport",
-    "cityName": "Hong Kong",
-    "countryCode": "HK",
-    "timezone": "Asia/Hong_Kong"
-  },
+  "airline": { "id": "66a1b2c3d4e5f67890120001", "code": "CX", "name": "Cathay Pacific" },
+  "originAirport": { "...": "Airport" },
+  "destinationAirport": { "...": "Airport" },
   "departureAt": "2026-12-08T00:30:00.000Z",
   "arrivalAt": "2026-12-08T04:00:00.000Z",
   "scheduledDepartureAt": "2026-12-08T00:30:00.000Z",
   "scheduledArrivalAt": "2026-12-08T04:00:00.000Z",
   "scheduleChanged": false,
   "durationMinutes": 210,
-  "price": {
-    "amount": "380.00",
-    "currency": "USD"
-  },
+  "price": { "amount": "380.00", "currency": "USD" },
   "totalSeats": 180,
   "availableSeats": 42,
   "status": "SCHEDULED"
 }
 ```
 
-Flight status is `SCHEDULED`, `DELAYED`, `CANCELLED`, `DEPARTED`, or `ARRIVED`. Only future `SCHEDULED` and `DELAYED` flights can be booked.
-
-`scheduledDepartureAt` and `scheduledArrivalAt` retain the original schedule. `departureAt` and `arrivalAt` contain the current effective schedule. `scheduleChanged` is true when the current schedule differs from the original one.
+- `status`: `SCHEDULED` | `DELAYED` | `CANCELLED` | `DEPARTED` | `ARRIVED` (only future `SCHEDULED` / `DELAYED` flights are bookable).
+- `scheduledDepartureAt` / `scheduledArrivalAt` hold the original schedule; `departureAt` / `arrivalAt` hold the current effective schedule.
 
 ### Booking
 
@@ -201,14 +126,10 @@ Flight status is `SCHEDULED`, `DELAYED`, `CANCELLED`, `DEPARTED`, or `ARRIVED`. 
 {
   "id": "66a1b2c3d4e5f67890123499",
   "bookingReference": "BK1A2B3C4D5E6",
-  "flight": { "...": "full public Flight object" },
+  "flight": { "...": "Flight" },
   "seatCount": 2,
   "seatNumbers": ["1A", "1B"],
-  "pricing": {
-    "unitAmount": "380.00",
-    "totalAmount": "760.00",
-    "currency": "USD"
-  },
+  "pricing": { "unitAmount": "380.00", "totalAmount": "760.00", "currency": "USD" },
   "source": "UI",
   "status": "CONFIRMED",
   "cancellation": null,
@@ -218,21 +139,26 @@ Flight status is `SCHEDULED`, `DELAYED`, `CANCELLED`, `DEPARTED`, or `ARRIVED`. 
 }
 ```
 
-`source` is `UI` or `AI`; `status` is `CONFIRMED` or `CANCELLED`. `seatNumbers` contains the actual assigned seats, including automatically assigned seats, and remains on cancelled orders. Public Booking objects omit the user ID, password data, `idempotencyKey`, internal `seatSelectionMode`, internal cent values, and Mongoose fields.
+- `source`: `UI` | `AI`; `status`: `CONFIRMED` | `CANCELLED`.
+- `pricing` is an immutable snapshot from booking creation. `seatNumbers` remains populated after cancellation.
 
-### Session and Turn
+### Session & Turn
 
-Session summaries contain `sessionId`, `title`, `createdAt`, `updatedAt`, and `lastAccess`. Detail responses additionally contain **all** `turns` ordered by `sequence ASC`. The `sessions` collection stores the owner, metadata, an internal `nextSequence` allocator, and a retryable deletion marker. Messages live in the separate `turns` collection.
+Session summary:
 
-Each Turn references its parent Session's MongoDB `_id`. Unique compound indexes on `(session, turnId)` and `(session, sequence)` protect retry identity and ordering. `sequence` starts at 1 and is allocated atomically by the backend. Gaps after concurrent retries or unsuccessful inserts are valid; it represents allocation order, not completion time or the number of turns.
+```json
+{
+  "sessionId": "d15ed6e0-e750-4af7-b284-001462f33279",
+  "title": "Find flights.",
+  "createdAt": "2026-09-17T09:55:00.000Z",
+  "updatedAt": "2026-09-17T09:55:10.000Z",
+  "lastAccess": "2026-09-17T09:55:10.000Z"
+}
+```
 
-Run `npm run indexes` from `backend` before enabling these routes in production, where automatic index creation is disabled. The index script includes the new Turn collection.
+Turn object (included in `session.turns[]` and `POST /api/sessions/:sessionId/turns`):
 
-The **Turn DTO** (Data Transfer Object) is produced by `toTurnResponse()` in `backend/src/services/sessionService.js`. It is the shared response structure for `data.session.turns[]` and `data.turn`; internal database fields `session`, `_id`, and `__v` are omitted.
-
-Example Turn DTO:
-
-~~~json
+```json
 {
   "turnId": "16deaf91-c2aa-48a9-b6cd-14d09ba50af9",
   "sequence": 1,
@@ -241,18 +167,11 @@ Example Turn DTO:
     {
       "role": "assistant",
       "content": null,
-      "reasoning_content": "Search for available flights.",
-      "tool_calls": [{
-        "id": "call-1",
-        "type": "function",
-        "function": { "name": "search_flights", "arguments": "{}" }
-      }]
+      "tool_calls": [
+        { "id": "call-1", "type": "function", "function": { "name": "search_flights", "arguments": "{}" } }
+      ]
     },
-    {
-      "role": "tool",
-      "tool_call_id": "call-1",
-      "content": "{\"ok\":true,\"status\":200,\"data\":{\"flights\":[]}}"
-    },
+    { "role": "tool", "tool_call_id": "call-1", "content": "{\"ok\":true,\"status\":200,\"data\":{\"flights\":[]}}" },
     { "role": "assistant", "content": "No flights found." }
   ],
   "view": {
@@ -265,779 +184,407 @@ Example Turn DTO:
   "createdAt": "2026-09-17T09:55:00.000Z",
   "updatedAt": "2026-09-17T09:55:10.000Z"
 }
-~~~
+```
 
-`messages` preserves the initial user message, every serialized `response.choices[0].message`, and every tool message, including provider fields such as `reasoning_content`. Serialize Python SDK messages with `model_dump(mode="json")`. Never store bearer tokens in model messages. System instructions belong to the middle layer's model context, outside the per-turn transcript.
+- `view` is derived server-side from `messages` (never submitted by callers). Within a turn, empty `search_airports` results are omitted and duplicate airport IATA codes are deduplicated.
 
-`view` is generated and stored by the backend from `messages`; callers do not submit a second copy. It contains user text, final assistant text, and ordered `{tool, result}` attachments for `ChatEventCards`. Tool IDs and arguments remain in `messages`, outside `view.events`.
+---
 
-Airport cards omit empty results and duplicate IATA codes within a turn. Session reads return the stored views; historical irrelevant matches remain part of that record. Tool errors and other tool-event types remain visible.
-
-Sessions and turns have no TTL. Internal MongoDB IDs, owner IDs, sequence counters, and deletion markers are omitted from DTOs.
-
-## Health API
+## Health
 
 ### `GET /api/health`
 
-Checks the HTTP service and MongoDB connection. Authentication is not required.
-
-Successful response (`200`):
+Returns `200` when healthy, or `503` when the database is unavailable.
 
 ```json
 {
   "status": "ok",
   "timestamp": "2026-08-24T10:00:00.000Z",
   "uptimeSeconds": 3600,
-  "database": {
-    "status": "connected",
-    "name": "flightBookingDB"
-  }
+  "database": { "status": "connected", "name": "flightBookingDB" }
 }
 ```
 
-An unavailable database returns `503` with `status="unavailable"`.
+---
 
-## Authentication API
+## Authentication
 
 ### `POST /api/auth/register`
 
-Creates a user and immediately returns an access token. Authentication is not required.
-
-Request body:
-
-```json
-{
-  "email": "student@example.com",
-  "password": "correct-horse-battery-staple",
-  "displayName": "Student"
-}
-```
+Creates a `USER` account and issues an access token.
 
 | Field | Required | Rules |
 | --- | --- | --- |
-| `email` | Yes | Valid email, trimmed and lowercased, maximum 320 characters. |
-| `password` | Yes | UTF-8 byte length from 8 to 72. |
-| `displayName` | Yes | Trimmed length from 2 to 120. |
+| `email` | Yes | Valid email, trimmed & lowercased, max 320 chars. |
+| `password` | Yes | 8–72 UTF-8 bytes. |
+| `displayName` | Yes | Trimmed length 2–120 chars. |
 
-Successful response (`201`):
-
-```json
-{
-  "data": {
-    "user": {
-      "id": "66a1b2c3d4e5f67890123456",
-      "email": "student@example.com",
-      "displayName": "Student",
-      "status": "ACTIVE",
-      "role": "USER"
-    },
-    "accessToken": "<JWT>",
-    "tokenType": "Bearer",
-    "expiresIn": "24h"
-  }
-}
-```
-
-Common errors are `400 INVALID_REQUEST` and `409 EMAIL_ALREADY_REGISTERED`.
+- **Response (`201`):** `{ data: { user, accessToken, tokenType: "Bearer", expiresIn: "24h" } }`
+- **Errors:** `400 INVALID_REQUEST`, `409 EMAIL_ALREADY_REGISTERED`
 
 ### `POST /api/auth/login`
 
-Signs in with email and password. Authentication is not required.
+Signs in with `{ email, password }`.
 
-```json
-{
-  "email": "student@example.com",
-  "password": "correct-horse-battery-staple"
-}
-```
-
-The successful `200` response has the same `data` shape as registration. Common errors are `400 INVALID_REQUEST`, `401 INVALID_CREDENTIALS`, and `403 ACCOUNT_NOT_ACTIVE`.
+- **Response (`200`):** Same `data` shape as register.
+- **Errors:** `400 INVALID_REQUEST`, `401 INVALID_CREDENTIALS`, `403 ACCOUNT_NOT_ACTIVE`
 
 ### `POST /api/auth/logout`
 
-Requires authentication and no request body. A successful logout returns `204 No Content`.
+Revokes the current Bearer token only (other active sessions for the same user remain valid). No request body.
 
-The server atomically removes only the current raw token from `users.tokens`; tokens issued to other devices remain valid. Reusing the removed token returns `401 TOKEN_REVOKED`.
+- **Response (`204`):** Empty body.
 
 ### `GET /api/auth/me`
 
 Returns the authenticated user.
 
-```json
-{
-  "data": {
-    "user": {
-      "id": "66a1b2c3d4e5f67890123456",
-      "email": "student@example.com",
-      "displayName": "Student",
-      "status": "ACTIVE",
-      "role": "USER"
-    }
-  }
-}
-```
+- **Response (`200`):** `{ data: { user } }`
 
-## Airport API
+---
+
+## Airports & Airlines
 
 ### `GET /api/airports/search`
 
-Searches by IATA code, airport name, or city name.
+Searches airports by IATA code, airport name, or city name.
 
-| Parameter | Required | Default | Rules |
+| Query | Required | Default | Rules |
 | --- | --- | --- | --- |
-| `q` | Yes | — | 1–80 characters, case-insensitive. |
-| `limit` | No | `10` | Integer from 1 to 20. |
-| `match` | No | `fuzzy` | `fuzzy` enables substring autocomplete; `exact` requires a complete IATA code, city name, or airport name. |
+| `q` | Yes | — | 1–80 chars, case-insensitive. |
+| `limit` | No | `10` | Integer `1..20`. |
+| `match` | No | `fuzzy` | `fuzzy` (substring, tolerates spaces inside city names) or `exact` (full IATA/city/name). |
 
-```http
-GET /api/airports/search?q=beijing&limit=10
-```
-
-Successful response (`200`):
-
-```json
-{
-  "data": {
-    "airports": [
-      {
-        "id": "66a1b2c3d4e5f67890120002",
-        "iataCode": "PEK",
-        "name": "Beijing Capital International Airport",
-        "cityName": "Beijing",
-        "countryCode": "CN",
-        "timezone": "Asia/Shanghai"
-      }
-    ]
-  }
-}
-```
-
-Results rank exact IATA matches first, followed by IATA prefixes, exact city matches, city prefixes, and airport name prefixes. Invalid parameters return `400 INVALID_REQUEST`.
-
-Results describe the airport catalogue, not flight availability. No matches returns `200` with an empty `data.airports` array.
-
-Fuzzy autocomplete tolerates spaces inserted within a city name: `shang hai` can match `Shanghai`, and `bei jing` can match `Beijing`. Exact mode retains literal full-name/code matching.
-
-## Airline API
+- **Response (`200`):** `{ data: { airports: Airport[] } }` (ranked: exact IATA → IATA prefix → exact city → city prefix → airport name prefix).
 
 ### `GET /api/airlines`
 
-Returns all airlines with `active=true`, ordered by name and code. Authentication and query parameters are not required.
+Returns all active airlines ordered by name and code.
 
-```json
-{
-  "data": {
-    "airlines": [
-      { "code": "CA", "name": "Air China" },
-      { "code": "CX", "name": "Cathay Pacific" }
-    ]
-  }
-}
-```
+- **Response (`200`):** `{ data: { airlines: [{ code, name }] } }`
 
-The list is a directory of enabled airlines and does not guarantee that an airline operates on a particular route or date.
+---
 
-## Flight API
+## Flights
 
 ### `GET /api/flights/search`
 
-Searches bookable direct flights by exact departure airport, destination airport, and a local departure date or date range. Results contain only future `SCHEDULED` or `DELAYED` flights with at least the requested number of seats.
+Searches bookable future direct flights (`SCHEDULED` or `DELAYED`) with sufficient available seats.
 
-| Parameter | Required | Default | Rules |
+| Query | Required | Default | Rules |
 | --- | --- | --- | --- |
-| `origin` | Yes | — | Three-letter IATA code, uppercased. |
-| `destination` | Yes | — | Three-letter IATA code, different from `origin`. |
-| `departureDate` | One date or a range | — | Valid `YYYY-MM-DD` date in the origin airport's time zone. Cannot be combined with the range parameters. |
-| `departureDateFrom` | With `departureDateTo` | — | Inclusive first local departure date in `YYYY-MM-DD` format. |
-| `departureDateTo` | With `departureDateFrom` | — | Inclusive last local departure date, on or after the first date; at most 31 calendar days including both endpoints. |
-| `departurePeriod` | No | `null` | `MORNING` (before local noon) or `AFTERNOON` (noon onward), applied to every day in a range. |
-| `airlineCode` | No | `null` | Enabled two- or three-character airline code. |
-| `passengers` | No | `1` | Integer from 1 to 9. |
-| `page` | No | `1` | Integer from 1 to 10000. |
-| `limit` | No | `20` | Integer from 1 to 50. |
-| `sortBy` | No | `departureAt` | `departureAt`, `arrivalAt`, `availableSeats`, or `price`. |
-| `sortOrder` | No | `asc` | `asc` or `desc`. |
+| `origin` | Yes | — | 3-letter IATA code. |
+| `destination` | Yes | — | 3-letter IATA code, `!= origin`. |
+| `departureDate` | Date or range | — | `YYYY-MM-DD` (cannot be combined with range params). |
+| `departureDateFrom` | With `To` | — | Inclusive start `YYYY-MM-DD`. |
+| `departureDateTo` | With `From` | — | Inclusive end `YYYY-MM-DD`, `>= From`, span `<= 31` days. |
+| `departurePeriod` | No | `null` | `MORNING` or `AFTERNOON`. |
+| `airlineCode` | No | `null` | Enabled 2–3 char airline code. |
+| `passengers` | No | `1` | Integer `1..9`. |
+| `page` | No | `1` | Integer `1..10000`. |
+| `limit` | No | `20` | Integer `1..50`. |
+| `sortBy` | No | `departureAt` | `departureAt` \| `arrivalAt` \| `availableSeats` \| `price`. |
+| `sortOrder` | No | `asc` | `asc` \| `desc`. |
 
-```http
-GET /api/flights/search?origin=PEK&destination=HKG&departureDate=2026-12-08&departurePeriod=MORNING&airlineCode=CX&passengers=2&sortBy=price&sortOrder=asc&page=1&limit=20
-```
-
-For the cheapest flights across an entire month:
-
-```http
-GET /api/flights/search?origin=PEK&destination=HKG&departureDateFrom=2026-12-01&departureDateTo=2026-12-31&passengers=1&sortBy=price&sortOrder=asc&page=1&limit=5
-```
-
-Range boundaries use the origin airport's time zone, including daylight-saving changes. Sorting, pagination, and totals cover the entire matching range. The response's `search` object contains `departureDateFrom` and `departureDateTo` instead of `departureDate` for range queries; single-date responses retain their existing shape.
-
-Successful response (`200`):
-
-```json
-{
-  "data": {
-    "flights": [
-      { "...": "full public Flight object" }
-    ],
-    "pagination": {
-      "page": 1,
-      "limit": 20,
-      "totalItems": 1,
-      "totalPages": 1
-    },
-    "search": {
-      "origin": "PEK",
-      "destination": "HKG",
-      "departureDate": "2026-12-08",
-      "departurePeriod": "MORNING",
-      "departureTimezone": "Asia/Shanghai",
-      "airlineCode": "CX",
-      "passengers": 2,
-      "sortBy": "price",
-      "sortOrder": "asc"
+- **Response (`200`):**
+  ```json
+  {
+    "data": {
+      "flights": [{ "...": "Flight" }],
+      "pagination": { "page": 1, "limit": 20, "totalItems": 1, "totalPages": 1 },
+      "search": {
+        "origin": "PEK",
+        "destination": "HKG",
+        "departureDate": "2026-12-08",
+        "departurePeriod": null,
+        "departureTimezone": "Asia/Shanghai",
+        "airlineCode": null,
+        "passengers": 1,
+        "sortBy": "departureAt",
+        "sortOrder": "asc"
+      }
     }
   }
-}
-```
-
-Each `data.flights[]` element is the [full public Flight object defined in Data objects](#flight).
-
-Invalid input, unknown airports, or an unknown airline return `400 INVALID_REQUEST`. A valid search with no matching flights returns `200` with an empty array.
+  ```
+  Range queries return `departureDateFrom` and `departureDateTo` instead of `departureDate` in `search`.
+- **Errors:** `400 INVALID_REQUEST` (invalid params, unknown airport/airline).
 
 ### `GET /api/flights/:flightId`
 
-Returns one [full public Flight object defined in Data objects](#flight) at `data.flight`, selected by MongoDB ObjectId.
+Returns one flight by ID.
 
-```http
-GET /api/flights/66a1b2c3d4e5f67890123456
-```
-
-```json
-{
-  "data": {
-    "flight": { "...": "full public Flight object" }
-  }
-}
-```
-
-An invalid ID returns `400 INVALID_REQUEST`; an unknown flight returns `404 FLIGHT_NOT_FOUND`.
+- **Response (`200`):** `{ data: { flight: Flight } }`
+- **Errors:** `400 INVALID_REQUEST`, `404 FLIGHT_NOT_FOUND`
 
 ### `GET /api/flights/:flightId/seats`
 
-Public endpoint for rendering a seat map. Every flight uses the fixed six columns `A` through `F`; rows start at 1 and stop after exactly the existing `totalSeats` (the last row may be incomplete). The response's `layout.columns` is a backend constant, not a database entity. Empty seats are never preallocated, and existing Flight documents need no new fields or migration.
+Returns cabin layout and currently claimed seat numbers for rendering a seat map. Columns are fixed `A`–`F`, rows start at `1` up to `totalSeats`. Does not reserve seats.
 
-```json
-{
-  "data": {
-    "flightId": "66a1b2c3d4e5f67890123456",
-    "totalSeats": 250,
-    "availableSeats": 248,
-    "layout": { "columns": ["A", "B", "C", "D", "E", "F"] },
-    "claimedSeatNumbers": ["12A", "12B"]
+- **Response (`200`):**
+  ```json
+  {
+    "data": {
+      "flightId": "66a1b2c3d4e5f67890123456",
+      "totalSeats": 250,
+      "availableSeats": 248,
+      "layout": { "columns": ["A", "B", "C", "D", "E", "F"] },
+      "claimedSeatNumbers": ["12A", "12B"]
+    }
   }
-}
-```
+  ```
+- **Errors:** `400 INVALID_REQUEST`, `404 FLIGHT_NOT_FOUND`
 
-Only legitimate seats absent from `claimedSeatNumbers` are free. The returned count is derived from capacity minus claims. Flight status and the booking cutoff still govern whether bookings are permitted; this endpoint does not reserve seats. Invalid IDs return `400`, unknown flights `404 FLIGHT_NOT_FOUND`.
+---
 
-## Booking API
+## Bookings
 
-Booking endpoints operate only on the user identified by the Bearer token. A client cannot select a user in the request body.
+All booking endpoints are scoped to the authenticated user.
 
 ### `POST /api/bookings`
 
-Creates a simulated booking and atomically assigns seats, inserts seat claims, and decrements available seats. Existing AI clients may continue sending only `seatCount`; the backend assigns their seats automatically.
-
-Creation and cancellation use MongoDB Atlas cross-collection transactions. Keep the unique `{ user: 1, idempotencyKey: 1 }` booking index and `{ flightId: 1, seatNumber: 1 }` claim index deployed. Claims have only these two business fields plus MongoDB `_id`, without timestamps or booking references. There is no separate API for writing claims. The driver retries transient write conflicts and uncertain commit acknowledgements within a 10-second transaction timeout; automatic seat selection is recomputed on a transaction-body retry.
-
-```json
-{
-  "flightId": "66a1b2c3d4e5f67890123456",
-  "seatCount": 2,
-  "source": "UI",
-  "idempotencyKey": "b6d30236-8e1f-4e75-9d5d-0d305f4a1b6e"
-}
-```
+Creates a booking, assigns seats (auto or manual), and decrements availability atomically.
 
 | Field | Required | Default | Rules |
 | --- | --- | --- | --- |
-| `flightId` | Yes | — | Valid MongoDB ObjectId. |
-| `seatCount` | No | Selected-seat count, otherwise `1` | Integer from 1 to 9; must match `seatNumbers.length` when both are supplied. |
-| `seatNumbers` | No | Automatic allocation | 1–9 distinct seat strings, trimmed and uppercased; only columns `A`–`F`, with each seat within `totalSeats`. `null`, empty arrays and malformed values are errors. |
-| `source` | No | `UI` | `UI` or `AI`, trimmed and uppercased. |
-| `idempotencyKey` | Yes | — | Canonical UUID, trimmed and lowercased. |
+| `flightId` | Yes | — | Valid ID of a future `SCHEDULED` / `DELAYED` flight. |
+| `seatCount` | No | `seatNumbers.length` or `1` | Integer `1..9`; must match `seatNumbers.length` if both provided. |
+| `seatNumbers` | No | Auto-assigned (`1A`, `1B`, …) | 1–9 distinct seat codes (`A`–`F`) within flight capacity. |
+| `source` | No | `UI` | `UI` \| `AI`. |
+| `idempotencyKey` | Yes | — | Canonical UUID (scoped per user). |
 
-Without `seatNumbers`, the backend selects the first N free seats in numeric row order and the fixed `A`–`F` column order: `1A`, `1B`, ..., `1F`, `2A`, etc. It skips claims and does not guarantee adjacent seats. UI clients may add `"seatNumbers": ["12A", "12B"]` to request exact seats; occupied selections return `409 SEAT_UNAVAILABLE` rather than being replaced.
-
-The same user and key with the same `flightId`, resolved `seatCount`, `source`, selection mode and requested seat set returns the original booking without inserting claims or decrementing seats again. Manual seat order is ignored. Automatic replays return the first successful assignment without choosing again. Changing any of these inputs, including switching between automatic and manual selection, returns `409 IDEMPOTENCY_KEY_CONFLICT`. Different users may use the same UUID.
-
-Initial creation returns `201`:
-
-```json
-{
-  "data": {
-    "booking": { "...": "full public Booking object" }
-  },
-  "meta": {
-    "idempotentReplay": false
-  }
-}
-```
-
-An idempotent replay returns `200` with the same booking and `meta.idempotentReplay=true`.
-
-On a timeout or `500 BOOKING_CREATION_FAILED`, the commit outcome may be unknown. Retry the original payload with the same idempotency key; do not generate a new key for that retry.
-
-A flight must exist, be in the future, have status `SCHEDULED` or `DELAYED`, and have `availableSeats >= seatCount`.
-
-Common errors include `400 INVALID_REQUEST`, authentication errors, `409 FLIGHT_NOT_FOUND_OR_SOLD_OUT`, `409 SEAT_UNAVAILABLE`, `409 IDEMPOTENCY_KEY_CONFLICT`, `409 BOOKING_CUTOFF_PASSED`, `503 BOOKING_WRITES_PAUSED`, and consistency-related `500` errors. Sufficient counter capacity but too few free claims is an inventory consistency error; all writes roll back.
+- **Idempotency:** Reusing the same `idempotencyKey` with identical payload returns `200` with `meta.idempotentReplay = true` and the original booking (seat order in `seatNumbers` is ignored). Reusing the key with different fields returns `409 IDEMPOTENCY_KEY_CONFLICT`. On timeout or `500 BOOKING_CREATION_FAILED`, retry with the same `idempotencyKey`.
+- **Response (`201` / `200`):** `{ data: { booking: Booking }, meta: { idempotentReplay: false } }`
+- **Errors:** `400 INVALID_REQUEST`, `409 FLIGHT_NOT_FOUND_OR_SOLD_OUT`, `409 SEAT_UNAVAILABLE`, `409 IDEMPOTENCY_KEY_CONFLICT`, `409 BOOKING_CUTOFF_PASSED`, `500 BOOKING_CREATION_FAILED`, `500 BOOKING_CONSISTENCY_ERROR`, `503 BOOKING_WRITES_PAUSED`
 
 ### `GET /api/bookings/me`
 
-Returns the current user's bookings ordered by `createdAt DESC, _id DESC`.
+Lists the current user's bookings ordered by `createdAt DESC`.
 
-| Parameter | Required | Default | Rules |
+| Query | Required | Default | Rules |
 | --- | --- | --- | --- |
-| `page` | No | `1` | Integer from 1 to 10000. |
-| `limit` | No | `20` | Integer from 1 to 50. |
+| `page` | No | `1` | Integer `1..10000`. |
+| `limit` | No | `20` | Integer `1..50`. |
 
-```json
-{
-  "data": {
-    "bookings": [
-      { "...": "full public Booking object" }
-    ],
-    "pagination": {
-      "page": 1,
-      "limit": 20,
-      "totalItems": 1,
-      "totalPages": 1
-    }
-  }
-}
-```
+- **Response (`200`):** `{ data: { bookings: Booking[], pagination } }`
 
 ### `GET /api/bookings/:bookingId`
 
-Returns one booking owned by the authenticated user. Invalid IDs return `400 INVALID_REQUEST`. Missing bookings and bookings belonging to another user both return `404 BOOKING_NOT_FOUND`.
+Returns one booking owned by the current user.
 
-```json
-{
-  "data": {
-    "booking": { "...": "full public Booking object" }
-  }
-}
-```
+- **Response (`200`):** `{ data: { booking: Booking } }`
+- **Errors:** `400 INVALID_REQUEST`, `404 BOOKING_NOT_FOUND`
 
 ### `PATCH /api/bookings/:bookingId/cancel`
 
-Cancels a confirmed booking owned by the current user and restores its seats. The flight must still be a future `SCHEDULED` or `DELAYED` flight. No request body is required.
+Cancels a confirmed booking on a future `SCHEDULED` or `DELAYED` flight and restores its seats. No request body required.
 
-```json
-{
-  "data": {
-    "booking": {
-      "...": "full public Booking object",
-      "status": "CANCELLED",
-      "cancellation": {
-        "source": "USER",
-        "reason": null
-      }
-    }
-  },
-  "meta": {
-    "alreadyCancelled": false
-  }
-}
-```
+- **Idempotency:** Cancelling an already-cancelled booking returns `200` with `meta.alreadyCancelled = true`. On timeout or `500 BOOKING_CANCELLATION_FAILED`, retry safely.
+- **Response (`200`):** `{ data: { booking: Booking }, meta: { alreadyCancelled: false } }`
+- **Errors:** `400 INVALID_REQUEST`, `404 BOOKING_NOT_FOUND`, `409 BOOKING_NOT_CANCELLABLE`, `500 BOOKING_CANCELLATION_FAILED`, `500 BOOKING_CONSISTENCY_ERROR`, `503 BOOKING_WRITES_PAUSED`
 
-Repeated or concurrent cancellation returns the same booking with `meta.alreadyCancelled=true` and never restores seats twice.
+---
 
-User and administrator cancellation share the same transaction for the booking status and inventory. On `500 BOOKING_CANCELLATION_FAILED` or a timeout, retry cancellation for the same booking. A failed acknowledgement does not prove that the transaction was rolled back.
+## Sessions & Turns
 
-Common errors include `400 INVALID_REQUEST`, `404 BOOKING_NOT_FOUND`, `409 BOOKING_NOT_CANCELLABLE`, `503 BOOKING_WRITES_PAUSED`, and `500 BOOKING_CONSISTENCY_ERROR`.
-
-## Session and Turn API
-
-All endpoints require the current user's bearer token and scope access to that user's Session. Owner IDs cannot be supplied in the body. The middle layer now uses these endpoints for chat persistence and exposes FastAPI restoration routes. Bearer authentication establishes ownership, not proof that a transcript was generated by the middle layer; keep transcript writes on a trusted service path when wiring production restoration.
-
-Session requests allow up to **2 MiB** of JSON; ordinary endpoints retain the 100 KiB limit. Unknown request body fields are rejected.
+All session endpoints are scoped to the authenticated user and reject unknown body fields.
 
 ### `POST /api/sessions`
 
-Creates an empty permanent session:
+Creates a conversation session (idempotent for the owner).
 
-~~~json
-{ "sessionId": "d15ed6e0-e750-4af7-b284-001462f33279" }
-~~~
-
-The canonical UUID is globally unique. Returns `201` with `{data: {session: <summary>}, meta: {alreadyExists: false}}`. The initial title is `New conversation`; starting sequence 1 sets it to the first 80 characters of the input. The summary includes timestamps but no `turns` array.
-
-Repeating creation as the owner returns `200` and `meta.alreadyExists=true` without clearing history. An ID owned by someone else or currently being deleted returns `409 SESSION_ID_CONFLICT`.
+- **Request:** `{ "sessionId": "<canonical UUID>" }`
+- **Response (`201` new / `200` existing):** `{ data: { session: SessionSummary }, meta: { alreadyExists: false } }`
+- **Notes:** Initial `title` is `"New conversation"`; saving the first turn (`sequence = 1`) sets `title` to the first 80 characters of the user message.
+- **Errors:** `400 INVALID_REQUEST`, `409 SESSION_ID_CONFLICT` (UUID belongs to another user or is being deleted)
 
 ### `GET /api/sessions`
 
-Returns **all** current-user session summaries, ordered by `lastAccess DESC, _id DESC`:
+Lists all session summaries for the current user, ordered by `lastAccess DESC`.
 
-~~~json
-{
-  "data": {
-    "sessions": [{
-      "sessionId": "d15ed6e0-e750-4af7-b284-001462f33279",
-      "title": "Find flights.",
-      "createdAt": "2026-09-17T09:55:00.000Z",
-      "updatedAt": "2026-09-17T09:55:10.000Z",
-      "lastAccess": "2026-09-17T09:55:10.000Z"
-    }]
-  }
-}
-~~~
-
-There is no pagination or message payload. The middle layer can load the sidebar in one request and fetch each session's turns through the detail endpoint.
+- **Response (`200`):** `{ data: { sessions: SessionSummary[] } }`
 
 ### `GET /api/sessions/:sessionId`
 
-Returns the authenticated user's session with **all** Turns in `sequence ASC` order. Each element of `data.session.turns` uses the [Turn DTO defined in Data objects](#session-and-turn).
+Returns a session and all of its turns ordered by `sequence ASC`. Refreshes `lastAccess`.
 
-Successful response (`200`), with Turn contents abbreviated:
-
-~~~json
-{
-  "data": {
-    "session": {
-      "sessionId": "d15ed6e0-e750-4af7-b284-001462f33279",
-      "title": "Show my bookings.",
-      "createdAt": "2026-10-04T09:55:00.000Z",
-      "updatedAt": "2026-10-04T09:57:00.000Z",
-      "lastAccess": "2026-10-04T09:57:00.000Z",
-      "turns": [
-        { "...": "Turn DTO" }
-      ]
-    }
-  }
-}
-~~~
-
-There is no pagination. Empty sessions have `turns: []`. Reading updates `lastAccess`. No client-side turn grouping or event reconstruction is needed.
-
-Invalid UUIDs return `400 INVALID_REQUEST`; missing, deleting, or other-user sessions return `404 SESSION_NOT_FOUND`.
+- **Response (`200`):** `{ data: { session: { ...SessionSummary, turns: Turn[] } } }`
+- **Errors:** `400 INVALID_REQUEST`, `404 SESSION_NOT_FOUND`
 
 ### `POST /api/sessions/:sessionId/turns`
 
-Persist a **completed turn transcript** in one atomic write after model/tool execution finishes:
+Persists one completed conversation turn in a single write.
 
-~~~json
-{
-  "turnId": "16deaf91-c2aa-48a9-b6cd-14d09ba50af9",
-  "messages": [
-    { "role": "user", "content": "Hello." },
-    { "role": "assistant", "content": "How can I help with your flight?" }
-  ]
-}
-~~~
-
-`turnId` is a canonical UUID (reusing the middle layer's `requestId`). `messages` must contain 1–100 objects and start with the nonblank user input (1–4000 characters). Subsequent roles are `assistant` and `tool`. Assistant content is a string or `null`; function calls carry unique IDs, names, and argument strings. Arguments are preserved verbatim, including invalid argument JSON when a tool returned a validation error.
-
-Each tool message must reference an unanswered call and contain a JSON-encoded result object. Results for multiple calls may arrive in any order, but all pending calls must be answered before the next assistant message. Every persisted transcript must end with nonblank assistant text and no unanswered calls. The backend allocates `sequence`, derives `view` (`userMessage`, `assistantMessage`, and `events` in tool-result order), sets the session title on `sequence === 1`, and refreshes `lastAccess`.
-
-Returns `201` with `{data: {turn: <Turn DTO>}}`, where `<Turn DTO>` is the [Turn DTO defined in Data objects](#session-and-turn). Reusing an existing `turnId` within the same session returns `409 TURN_ID_CONFLICT`. Missing or other-user sessions return `404 SESSION_NOT_FOUND`. Invalid transcripts or unknown body fields return `400 INVALID_REQUEST`.
+- **Request:**
+  ```json
+  {
+    "turnId": "16deaf91-c2aa-48a9-b6cd-14d09ba50af9",
+    "messages": [
+      { "role": "user", "content": "Hello." },
+      { "role": "assistant", "content": "How can I help with your flight?" }
+    ]
+  }
+  ```
+- **Validation rules:**
+  - `turnId`: canonical UUID, unique within the session.
+  - `messages`: array of 1–100 message objects starting with a nonblank `user` message (max 4000 chars), followed only by `assistant` and `tool` messages.
+  - Every `tool_calls` entry must have a unique `id`, `type: "function"`, `function.name`, and string `function.arguments`; all tool calls must be answered by matching `tool` messages (containing JSON objects) before the next `assistant` message.
+  - The final message must be an `assistant` message with nonblank text and no unanswered `tool_calls`.
+- **Response (`201`):** `{ data: { turn: Turn } }`
+- **Errors:** `400 INVALID_REQUEST`, `404 SESSION_NOT_FOUND`, `409 TURN_ID_CONFLICT`
 
 ### `DELETE /api/sessions/:sessionId`
 
-Permanently deletes the owner's session and associated Turns. Returns `204`, also for missing or other-user sessions. A durable internal deletion marker hides partially deleted sessions and allows DELETE to be retried if collection cleanup fails. No cross-collection transaction support is required.
+Permanently deletes the session and all associated turns.
 
-### Compatibility and middle-layer integration
+- **Response (`204`):** Empty body (also returned if the session does not exist or belongs to another user).
 
-The middle-layer sequence is:
+---
 
-1. Acquire the per-user/session lock and fetch existing history through `GET /api/sessions/:sessionId` (`404` starts an empty history without creating an empty session upfront).
-2. Reconstruct model context from current system instructions and all saved turns' `messages` in sequence order.
-3. Run the model/tool loop in memory. If the model fails, discard the turn without writing to the backend and return `502` (warning the user to check **My trips** if `create_booking` or `cancel_booking` already succeeded during the turn).
-4. On completion, create the session through `POST /api/sessions` if it does not yet exist, then persist the full turn transcript in one call via `POST /api/sessions/:sessionId/turns`.
-5. Restore the sidebar from `GET /api/sessions` and each conversation from `GET /api/sessions/:sessionId`; return ordered views to the browser.
+## Administration
 
-FastAPI implements `GET /api/chat/sessions` and `GET /api/chat/sessions/{sessionId}` (browser proxy paths `/chat-api/chat/sessions` and `/chat-api/chat/sessions/{sessionId}`). They return summaries and ordered turn views (`turnId`, `sequence`, `view`, `createdAt`, `updatedAt`) without raw model messages. See [the middle-layer README](../middle/README.md) for the single-worker execution requirement.
-
-## Administration API
-
-Administrators sign in through `POST /api/auth/login`. Every `/api/admin/*` request requires a current user with:
-
-```text
-status = ACTIVE
-role = ADMIN
-```
-
-Normal users receive `403 ADMIN_REQUIRED`. Authorization uses the user's current database state, so locking an account or removing its role immediately removes access from already issued tokens.
+All `/api/admin/*` endpoints require an active `ADMIN` account (`403 ADMIN_REQUIRED` for normal users).
 
 ### `GET /api/admin/users`
 
-Lists registered users.
+Lists users ordered by `createdAt DESC`.
 
-| Parameter | Required | Default | Rules |
+| Query | Required | Default | Rules |
 | --- | --- | --- | --- |
-| `q` | No | — | Case-insensitive email or display-name substring, 1–100 characters. |
-| `status` | No | — | `ACTIVE`, `LOCKED`, or `DISABLED`. |
-| `role` | No | — | `USER` or `ADMIN`. |
-| `page` | No | `1` | Integer from 1 to 10000. |
-| `limit` | No | `20` | Integer from 1 to 50. |
+| `q` | No | — | Case-insensitive email/displayName substring, 1–100 chars. |
+| `status` | No | — | `ACTIVE` \| `LOCKED` \| `DISABLED`. |
+| `role` | No | — | `USER` \| `ADMIN`. |
+| `page` / `limit` | No | `1` / `20` | `1..10000` / `1..50`. |
 
-Results are ordered by `createdAt DESC, _id DESC` and include pagination.
+- **Response (`200`):** `{ data: { users: AdminUser[], pagination } }`
 
 ### `GET /api/admin/users/:userId`
 
-Returns one administrator User DTO, its latest status change, and booking counts:
+Returns user details, latest status change, and booking summary.
 
-```json
-{
-  "data": {
-    "user": { "...": "administrator User object" },
-    "statusChange": null,
-    "bookingSummary": {
-      "total": 10,
-      "confirmed": 7,
-      "cancelled": 3
-    }
-  }
-}
-```
-
-An unknown user returns `404 USER_NOT_FOUND`.
+- **Response (`200`):** `{ data: { user, statusChange, bookingSummary: { total, confirmed, cancelled } } }`
+- **Errors:** `400 INVALID_REQUEST`, `404 USER_NOT_FOUND`
 
 ### `PATCH /api/admin/users/:userId/status`
 
-Locks, disables, or reactivates a user:
+Updates a non-admin user's status (`ACTIVE` | `LOCKED` | `DISABLED`).
 
-```json
-{
-  "status": "LOCKED",
-  "reason": "Suspicious account activity"
-}
-```
-
-`reason` must contain 3–500 trimmed characters. An active administrator cannot lock or disable themselves or another administrator. Replaying the current state returns `meta.changed=false`. This endpoint cannot change email, display name, password, or role.
+- **Request:** `{ "status": "LOCKED", "reason": "Suspicious account activity" }` (`reason`: 3–500 trimmed chars).
+- **Rules:** Cannot lock/disable oneself or another admin. Replaying the current status returns `meta.changed = false`.
+- **Response (`200`):** `{ data: { user, statusChange }, meta: { changed: true } }`
 
 ### `GET /api/admin/bookings`
 
-Lists all users' bookings. Supported filters are:
+Lists all users' bookings ordered by `createdAt DESC`. Each booking includes a `user` summary.
 
-```text
-userId
-flightId
-bookingReference
-status          CONFIRMED | CANCELLED
-source          UI | AI
-createdFrom     ISO 8601 timestamp
-createdTo       ISO 8601 timestamp
-page
-limit
-```
+| Query | Required | Default | Rules |
+| --- | --- | --- | --- |
+| `userId` / `flightId` | No | — | Valid ID. |
+| `bookingReference` | No | — | Exact booking reference (e.g. `BK1A2B3C4D5E6`). |
+| `status` | No | — | `CONFIRMED` \| `CANCELLED`. |
+| `source` | No | — | `UI` \| `AI`. |
+| `createdFrom` / `createdTo` | No | — | ISO 8601 timestamps. |
+| `page` / `limit` | No | `1` / `20` | `1..10000` / `1..50`. |
 
-Results are ordered by `createdAt DESC, _id DESC`. Each administrator Booking object adds a safe user summary to the normal Booking object. It omits `idempotencyKey`, `priceSnapshot`, and password data.
-
-To find one booking, use its globally unique `bookingReference`:
-
-```http
-GET /api/admin/bookings?bookingReference=BK1A2B3C4D5E6&page=1
-```
-
-With no other filters and `page=1`, a matching reference returns one complete administrator Booking object in `data.bookings`; an unknown reference returns an empty array with `200 OK`.
+- **Response (`200`):** `{ data: { bookings: AdminBooking[], pagination } }`
 
 ### `PATCH /api/admin/bookings/:bookingId/cancel`
 
-Cancels a confirmed booking on a future `SCHEDULED` or `DELAYED` flight:
+Cancels a confirmed booking on a future `SCHEDULED` or `DELAYED` flight (`cancellation.source = "ADMIN"`).
 
-```json
-{
-  "reason": "Cancelled after customer support request"
-}
-```
-
-The first cancellation sets `cancellation.source=ADMIN` and restores seats. Repeated or concurrent requests return `meta.alreadyCancelled=true` without restoring seats again. Reconfirmation, editing, deletion, and booking creation on behalf of a user are not supported.
+- **Request:** `{ "reason": "Cancelled after customer support request" }` (`reason`: 3–500 trimmed chars).
+- **Response (`200`):** `{ data: { booking: AdminBooking }, meta: { alreadyCancelled: false } }`
 
 ### `GET /api/admin/flights`
 
-Lists all flights, including past and `CANCELLED`, `DEPARTED`, or `ARRIVED` flights.
+Lists all flights (including past, `CANCELLED`, `DEPARTED`, and `ARRIVED`).
 
-| Parameter | Required | Default | Rules |
+| Query | Required | Default | Rules |
 | --- | --- | --- | --- |
-| `flightNumber` | No | — | Exact 2–12 character alphanumeric value. |
-| `airlineCode` | No | — | Existing two- or three-character airline code. |
-| `origin` | No | — | Existing three-letter IATA code. |
-| `destination` | No | — | Existing IATA code, different from `origin`. |
-| `status` | No | — | Any valid flight status. |
-| `departureFrom` | No | — | Inclusive ISO 8601 timestamp. |
-| `departureTo` | No | — | Inclusive ISO 8601 timestamp not before `departureFrom`. |
-| `page` | No | `1` | Integer from 1 to 10000. |
-| `limit` | No | `20` | Integer from 1 to 50. |
-| `sortBy` | No | `departureAt` | `departureAt`, `arrivalAt`, `availableSeats`, `price`, or `createdAt`. |
-| `sortOrder` | No | `asc` | `asc` or `desc`. |
+| `flightNumber` | No | — | Exact 2–12 char alphanumeric code. |
+| `airlineCode` | No | — | Existing 2–3 char airline code. |
+| `origin` / `destination` | No | — | Existing 3-letter IATA codes (`origin != destination`). |
+| `status` | No | — | Any flight status. |
+| `departureFrom` / `departureTo` | No | — | Inclusive ISO 8601 timestamps (`To >= From`). |
+| `sortBy` / `sortOrder` | No | `departureAt` / `asc` | `departureAt` \| `arrivalAt` \| `availableSeats` \| `price` \| `createdAt`; `asc` \| `desc`. |
+| `page` / `limit` | No | `1` / `20` | `1..10000` / `1..50`. |
 
-Results use the selected field and `_id` for stable ordering. List entries omit full schedule-change history.
+- **Response (`200`):** `{ data: { flights: AdminFlightSummary[], pagination } }`
 
 ### `GET /api/admin/flights/:flightId`
 
-Returns an administrator Flight object. In addition to public Flight fields it includes `priceCents`, status audit fields, `scheduleVersion`, and complete schedule history:
+Returns full admin flight details, extending `Flight` with `priceCents`, `statusUpdatedAt`, `statusUpdatedBy`, `statusReason`, `scheduleVersion`, and `scheduleChanges[]`.
 
-```json
-{
-  "data": {
-    "flight": {
-      "...": "public Flight fields",
-      "priceCents": 42000,
-      "statusUpdatedAt": "2026-08-24T10:00:00.000Z",
-      "statusUpdatedBy": { "id": "...", "email": "admin@example.com" },
-      "statusReason": "Operational delay",
-      "scheduleVersion": 1,
-      "scheduleChanges": [
-        {
-          "revision": 1,
-          "previousDepartureAt": "2026-12-08T00:30:00.000Z",
-          "previousArrivalAt": "2026-12-08T04:00:00.000Z",
-          "departureAt": "2026-12-08T02:30:00.000Z",
-          "arrivalAt": "2026-12-08T06:00:00.000Z",
-          "changedAt": "2026-08-24T10:00:00.000Z",
-          "changedBy": { "id": "...", "email": "admin@example.com" },
-          "reason": "Operational delay"
-        }
-      ]
-    }
-  }
-}
-```
+- **Response (`200`):** `{ data: { flight: AdminFlight } }`
+- **Errors:** `400 INVALID_REQUEST`, `404 FLIGHT_NOT_FOUND`
 
 ### `PATCH /api/admin/flights/:flightId/schedule`
 
-Atomically changes the effective schedule of a future `SCHEDULED` or `DELAYED` flight and preserves the original schedule and change history.
+Updates the effective departure/arrival schedule of a future `SCHEDULED` or `DELAYED` flight using optimistic concurrency (`expectedScheduleVersion`).
 
-```json
-{
-  "departureAt": "2026-12-08T02:30:00.000Z",
-  "arrivalAt": "2026-12-08T06:00:00.000Z",
-  "expectedScheduleVersion": 0,
-  "reason": "Operational delay"
-}
-```
-
-- Both timestamps are required, must include `Z` or a UTC offset, and must satisfy `arrivalAt > departureAt`.
-- The new departure must be in the future.
-- `expectedScheduleVersion` must match the latest value read by the administrator. A stale version returns `409 FLIGHT_SCHEDULE_CONFLICT`.
-- A change increments the version and appends an immutable `scheduleChanges` entry.
-- Delaying a `SCHEDULED` flight automatically changes its status to `DELAYED`.
-- Original scheduled timestamps remain unchanged.
-- `meta.affectedBookings` reports related bookings that were still confirmed at update time.
-- Replaying the current times and version returns `meta.changed=false` without adding history.
+- **Request:**
+  ```json
+  {
+    "departureAt": "2026-12-08T02:30:00.000Z",
+    "arrivalAt": "2026-12-08T06:00:00.000Z",
+    "expectedScheduleVersion": 0,
+    "reason": "Operational delay"
+  }
+  ```
+- **Rules:** Timestamps must include timezone offset/`Z`, `departureAt` must be in the future, `arrivalAt > departureAt`. Delaying a `SCHEDULED` flight transitions it to `DELAYED`. Replaying identical times and version returns `meta.changed = false`.
+- **Response (`200`):** `{ data: { flight: AdminFlight }, meta: { changed: true, affectedBookings: 0 } }`
+- **Errors:** `400 INVALID_REQUEST`, `400 INVALID_FLIGHT_SCHEDULE`, `409 FLIGHT_SCHEDULE_CONFLICT`, `409 FLIGHT_SCHEDULE_IN_PAST`, `409 FLIGHT_SCHEDULE_NOT_EDITABLE`
 
 ### `PATCH /api/admin/flights/:flightId`
 
-Changes price, status, or both:
+Updates flight `status`, `priceCents`, or both.
 
-```json
-{
-  "status": "DELAYED",
-  "priceCents": 42000,
-  "reason": "Operational delay"
-}
-```
+- **Request:** `{ "status": "DELAYED", "priceCents": 42000, "reason": "Operational delay" }`
+- **Rules:**
+  - At least one of `status` or `priceCents` is required.
+  - `priceCents` must be a positive integer and is editable only on `SCHEDULED` / `DELAYED` flights (does not affect existing bookings).
+  - Status changes require `reason` (3–500 chars). Allowed transitions: `SCHEDULED → DELAYED | CANCELLED | DEPARTED`, `DELAYED → SCHEDULED | CANCELLED | DEPARTED`, `DEPARTED → ARRIVED`. `CANCELLED` and `ARRIVED` are terminal.
+  - Transitioning to `CANCELLED` automatically cancels all confirmed bookings on the flight and restores seats (safe to retry on `500 ADMIN_CONSISTENCY_ERROR`).
+- **Response (`200`):** `{ data: { flight: AdminFlight }, meta: { changed: true, changedFields: ["status", "priceCents"], affectedBookings: 0 } }`
 
-- At least one of `status` and `priceCents` is required; only those fields and `reason` are accepted.
-- `priceCents` must be a positive safe integer and can be changed only for `SCHEDULED` or `DELAYED` flights.
-- Price changes do not alter existing booking snapshots.
-- A status change requires a 3–500 character reason.
-- Allowed transitions are `SCHEDULED -> DELAYED | CANCELLED | DEPARTED`, `DELAYED -> SCHEDULED | CANCELLED | DEPARTED`, and `DEPARTED -> ARRIVED`.
-- `CANCELLED` and `ARRIVED` are terminal states.
+---
 
-The response `meta` contains:
+## Error Codes
 
-```json
-{
-  "changed": true,
-  "changedFields": ["status", "priceCents"],
-  "affectedBookings": 0
-}
-```
-
-Changing a flight to `CANCELLED` closes it to new bookings, then atomically cancels its confirmed bookings, deletes its claims, and restores `availableSeats` to `totalSeats`. Repeated requests continue repairing missed cleanup without changing already cancelled orders. Individual cancellations delete only the order's recorded seats and restore the count in the same transaction; already cancelled orders never delete claims again.
-
-The current API does not create or physically delete flights. Cancellation represents deletion from normal availability.
-
-### Administrator and maintenance commands
-
-Grant or remove an administrator role:
-
-```powershell
-npm run admin:role -- --email admin@example.com --role ADMIN --apply
-```
-
-Before enabling seat-aware bookings, cancel/remove old orders using the previous version as planned, then run `npm run indexes` from the backend directory to deploy the claim unique index. No seat initialization script, layout collection, Flight migration, or automatic counter reset is required. Existing flight capacities and available-seat counters remain in use, and empty flights have no claim documents.
-
-If cancellation of a flight returns `ADMIN_CONSISTENCY_ERROR` after setting the flight to `CANCELLED`, retry the same cancellation request to finish the booking and seat claim cleanup.
-
-## Error code reference
-
-| HTTP status | Code | Meaning |
+| Status | Code | Description |
 | --- | --- | --- |
-| 400 | `INVALID_REQUEST` | A body, path, or query field is invalid. |
-| 400 | `INVALID_ID` | A service received an invalid ObjectId or UUID. |
-| 400 | `ADMIN_REASON_REQUIRED` | An administrator operation lacks a valid reason. |
-| 400 | `INVALID_FLIGHT_SCHEDULE` | Arrival is not later than departure. |
-| 401 | `AUTH_REQUIRED` | The Bearer token is missing or malformed. |
-| 401 | `INVALID_CREDENTIALS` | The login email or password is incorrect. |
-| 401 | `INVALID_TOKEN` | The token, signature, or referenced user is invalid. |
-| 401 | `TOKEN_EXPIRED` | The token has expired. |
-| 401 | `TOKEN_REVOKED` | The server has revoked the token. |
-| 403 | `ACCOUNT_NOT_ACTIVE` | The user is not active. |
-| 403 | `ADMIN_REQUIRED` | The current user is not an administrator. |
-| 404 | `FLIGHT_NOT_FOUND` | The flight does not exist. |
-| 404 | `BOOKING_NOT_FOUND` | The booking is missing or belongs to another user. |
-| 404 | `SESSION_NOT_FOUND` | The session is missing or belongs to another user. |
-| 404 | `TURN_NOT_FOUND` | The turn does not exist in the owned session. |
-| 404 | `ROUTE_NOT_FOUND` | The route does not exist. |
-| 409 | `EMAIL_ALREADY_REGISTERED` | The email is already registered. |
-| 409 | `FLIGHT_NOT_FOUND_OR_SOLD_OUT` | The flight cannot be booked or lacks seats. |
-| 409 | `SEAT_UNAVAILABLE` | One or more requested seats are already occupied. |
-| 409 | `IDEMPOTENCY_KEY_CONFLICT` | A booking key was reused with different payload fields. |
-| 409 | `BOOKING_NOT_CANCELLABLE` | The booking cannot currently be cancelled. |
-| 409 | `SESSION_ID_CONFLICT` | The globally unique session ID is owned by someone else or is being deleted. |
-| 409 | `TURN_ID_CONFLICT` | A turn ID was reused with different user input. |
-| 409 | `TURN_ALREADY_COMPLETED` | A completed turn cannot be overwritten with a different result. |
-| 409 | `INVALID_STATUS_TRANSITION` | A flight status transition is not allowed. |
-| 409 | `FLIGHT_PRICE_NOT_EDITABLE` | The current flight status does not allow price changes. |
-| 409 | `FLIGHT_SCHEDULE_NOT_EDITABLE` | The current flight status does not allow schedule changes. |
-| 409 | `FLIGHT_SCHEDULE_CONFLICT` | The schedule version is stale or another update won. |
-| 409 | `FLIGHT_SCHEDULE_IN_PAST` | The new departure time is not in the future. |
-| 409 | `USER_STATUS_CONFLICT` | Another request changed the user status. |
-| 409 | `FLIGHT_UPDATE_CONFLICT` | Another request changed the flight. |
-| 500 | `BOOKING_CREATION_FAILED` | Booking creation could not be confirmed; retry the same payload and key. |
-| 500 | `BOOKING_CONSISTENCY_ERROR` | Booking and inventory state cannot be confirmed safely. |
-| 500 | `ADMIN_CONSISTENCY_ERROR` | An administrator operation requires reconciliation. |
-| 503 | `BOOKING_WRITES_PAUSED` | Booking creation and cancellation are paused. |
-
-## Recommended client flow
-
-1. Call `POST /api/auth/register` or `POST /api/auth/login` to obtain a JWT.
-2. Let the middle layer create/reuse a Session and persist a pending Turn before AI model/tool execution.
-3. Resolve airports with `GET /api/airports/search`.
-4. Search with `GET /api/flights/search` and display UTC times in the desired local time zone.
-5. Generate one UUID for a booking attempt and reuse it for every retry of that attempt.
-6. Use `GET /api/bookings/me` and `GET /api/bookings/:bookingId` for trips and details; cancel through `PATCH /api/bookings/:bookingId/cancel`.
-7. Let the middle layer save the full Turn transcript through `POST /api/sessions/:sessionId/turns/:turnId/finish`.
-8. Use `POST /api/auth/logout` to revoke the current token.
-
-The AI middle layer must use these authenticated APIs rather than accessing MongoDB directly or bypassing booking validation, inventory checks, and idempotency.
-
-## Current frontend mapping
-
-| Frontend requirement | API | Status |
-| --- | --- | --- |
-| Registration, login, read-only profile | Authentication endpoints | Supported; no profile-editing API is needed. |
-| Server-side logout | `POST /api/auth/logout` | Removes only the current token. |
-| Airport selection | `GET /api/airports/search` | Resolves a concrete IATA airport. |
-| Airline options | `GET /api/airlines` | Returns the complete enabled directory. |
-| Flight filters and pagination | `GET /api/flights/search` | Filtering and ordering remain server-side. |
-| Five-day lowest-price strip | Five searches with `limit=1&sortBy=price&sortOrder=asc` | Reuses real search results. |
-| Flight details and booking | Flight detail and booking endpoints | Retries reuse one UUID. |
-| Trips, booking details, cancellation | Booking endpoints | Supported and scoped to the current user. |
-| Persistent AI conversations | Session and Turn endpoints through FastAPI | Sidebar and ordered Turn.view history/card restoration are connected; sends persist through the middle layer. |
-
-Password recovery is not exposed because it requires verified email delivery and one-time reset credentials. A language label does not require a backend endpoint.
-
-Bearer authentication remains the client contract. Remember me changes browser storage only and does not extend the server token's 24-hour lifetime.
+| 400 | `INVALID_REQUEST` | Request body, path, or query validation failed. |
+| 400 | `INVALID_ID` | Malformed ObjectId or UUID. |
+| 400 | `ADMIN_REASON_REQUIRED` | Missing or invalid reason for an admin action. |
+| 400 | `INVALID_FLIGHT_SCHEDULE` | Arrival is not after departure. |
+| 401 | `AUTH_REQUIRED` | Missing or malformed Bearer token. |
+| 401 | `INVALID_CREDENTIALS` | Incorrect email or password. |
+| 401 | `INVALID_TOKEN` | Invalid JWT signature or user reference. |
+| 401 | `TOKEN_EXPIRED` | JWT has expired. |
+| 401 | `TOKEN_REVOKED` | Token was revoked via logout. |
+| 403 | `ACCOUNT_NOT_ACTIVE` | Account is locked or disabled. |
+| 403 | `ADMIN_REQUIRED` | Endpoint requires an active administrator. |
+| 404 | `USER_NOT_FOUND` | User does not exist. |
+| 404 | `FLIGHT_NOT_FOUND` | Flight does not exist. |
+| 404 | `BOOKING_NOT_FOUND` | Booking does not exist or belongs to another user. |
+| 404 | `SESSION_NOT_FOUND` | Session does not exist or belongs to another user. |
+| 404 | `ROUTE_NOT_FOUND` | Unknown HTTP method or path. |
+| 409 | `EMAIL_ALREADY_REGISTERED` | Email is already in use. |
+| 409 | `FLIGHT_NOT_FOUND_OR_SOLD_OUT` | Flight is not bookable or has insufficient seats. |
+| 409 | `SEAT_UNAVAILABLE` | One or more requested seats are already taken. |
+| 409 | `IDEMPOTENCY_KEY_CONFLICT` | Booking `idempotencyKey` was reused with different parameters. |
+| 409 | `BOOKING_CUTOFF_PASSED` | Booking window for the flight has closed. |
+| 409 | `BOOKING_NOT_CANCELLABLE` | Booking cannot be cancelled in its current state. |
+| 409 | `SESSION_ID_CONFLICT` | Session UUID is unavailable (owned by another user or being deleted). |
+| 409 | `TURN_ID_CONFLICT` | Turn UUID already exists in this session. |
+| 409 | `INVALID_STATUS_TRANSITION` | Disallowed flight status transition. |
+| 409 | `FLIGHT_PRICE_NOT_EDITABLE` | Flight status does not allow price changes. |
+| 409 | `FLIGHT_SCHEDULE_NOT_EDITABLE` | Flight status does not allow schedule changes. |
+| 409 | `FLIGHT_SCHEDULE_CONFLICT` | `expectedScheduleVersion` is stale. |
+| 409 | `FLIGHT_SCHEDULE_IN_PAST` | New departure time is not in the future. |
+| 409 | `USER_STATUS_CONFLICT` | Concurrent user status change conflict. |
+| 409 | `FLIGHT_UPDATE_CONFLICT` | Concurrent flight update conflict. |
+| 500 | `BOOKING_CREATION_FAILED` | Booking creation outcome uncertain; retry with the same `idempotencyKey`. |
+| 500 | `BOOKING_CANCELLATION_FAILED` | Cancellation outcome uncertain; retry cancellation safely. |
+| 500 | `BOOKING_CONSISTENCY_ERROR` | Booking/inventory consistency check failed. |
+| 500 | `ADMIN_CONSISTENCY_ERROR` | Admin cancellation cleanup incomplete; retry request. |
+| 503 | `BOOKING_WRITES_PAUSED` | Booking creation and cancellation are temporarily paused. |

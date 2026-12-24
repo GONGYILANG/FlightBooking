@@ -25,7 +25,7 @@ const sessionSchema = new Schema(
       default: "New conversation",
       maxlength: 80,
     },
-    // Allocates ordering keys, not a turn count: failed/retried inserts can leave gaps.
+    // Allocates ordering keys, not a turn count: failed inserts can leave gaps.
     nextSequence: { type: Number, default: 0, min: 0 },
     deleting: { type: Boolean, default: false },
     lastAccess: {

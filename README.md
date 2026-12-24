@@ -129,7 +129,7 @@ Booking creation and individual cancellation use **cross-collection transactions
 | Flights | Flight details and searches by route, local departure date, passengers, and filters, with sorting and pagination. |
 | Bookings | Create reservations, list and inspect the user's bookings, and cancel eligible bookings. |
 | Sessions | Create, list, retrieve, and delete user-owned conversations. |
-| Turns | Save each conversation round, its sequence, full message transcript, UI view, and pending/completed/failed status. |
+| Turns | Save each completed conversation round, its sequence, full message transcript, and derived UI view. |
 | Administration | Manage user status, bookings, flight prices, schedules, and operational status. |
 | Health | Report service and database connectivity. |
 
@@ -139,11 +139,11 @@ See the [backend API reference](docs/api-reference.md) for routes and data contr
 
 Built with **Python and FastAPI**, connecting the chat interface to **DeepSeek's Chat Completions API**. The model requests tools for airport lookup, flight search, booking, and cancellation. The middle layer validates tool arguments, calls the Node.js APIs, and returns tool results to the model until it produces a final reply.
 
-Conversations are persisted through the backend's **Sessions and Turns APIs**, without a separate Python database connection. User input is saved before execution; the full turn is saved on completion or a known failure. Saved conversations remain available across restarts until explicitly deleted.
+Conversations are persisted through the backend's **Sessions and Turns APIs**, without a separate Python database connection. Each completed turn is saved in a single write after the model finishes responding; failed turns are discarded with a `502` response. Saved conversations remain available across restarts until explicitly deleted.
 
-Completed transcripts restore model context, while `Turn.view` supplies user/assistant text and event cards to the frontend. Repeated completed requests replay their saved results. Bearer tokens stay outside model messages. Run one worker and one service instance because conversation execution locks are process-local.
+Saved transcripts restore model context, while `Turn.view` supplies user/assistant text and event cards to the frontend. Bearer tokens stay outside model messages. Run one worker and one service instance because conversation execution locks are process-local.
 
-See the [middle-layer README](middle/README.md) for setup, restoration routes, and retry behavior.
+See the [middle-layer README](middle/README.md) for setup, restoration routes, and error handling.
 
 ## Frontend — `frontend/`
 

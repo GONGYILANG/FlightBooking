@@ -34,6 +34,7 @@ const serviceErrorStatuses = {
   IDEMPOTENCY_KEY_CONFLICT: 409,
   SESSION_NOT_FOUND: 404,
   SESSION_ID_CONFLICT: 409,
+  TURN_ID_CONFLICT: 409,
 };
 
 export function errorHandler(error, _request, response, _next) {
