@@ -29,6 +29,23 @@ export function formatTime(value: string, timezone: string): string {
   }).format(new Date(value))
 }
 
+export function formatMessageTime(value: string): string {
+  if (!value) return ''
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return ''
+  const now = new Date()
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  return new Intl.DateTimeFormat(
+    'en-US',
+    sameDay
+      ? { hour: '2-digit', minute: '2-digit', hour12: false }
+      : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false },
+  ).format(date)
+}
+
 export function formatFlightDate(value: string, timezone: string): string {
   return new Intl.DateTimeFormat('en-US', {
     timeZone: timezone,

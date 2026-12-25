@@ -99,11 +99,12 @@ export type ChatEvent =
   | { tool: 'create_booking' | 'cancel_booking'; result: ChatToolResult<{ booking: Booking }> }
   | { tool: 'list_my_bookings'; result: ChatToolResult<{ bookings: Booking[] }> }
 
-export interface ChatTurn {
-  turnId: string
-  // Only the server assigns ordering keys; optimistic messages have no sequence yet.
-  sequence?: number
-  view: { userMessage: string; assistantMessage: string | null; events: ChatEvent[] }
+export interface ChatMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  events?: ChatEvent[]
+  createdAt: string
 }
 
 export interface ChatSession {
@@ -111,5 +112,5 @@ export interface ChatSession {
   title: string
   updatedAt: string
   lastAccess: string
-  turns: ChatTurn[]
+  messages: ChatMessage[]
 }

@@ -1,5 +1,5 @@
 import { invalidRequest } from "../errors.js";
-import { toTurnEvents } from "../services/turnEvents.js";
+import { toMessageEvents } from "../services/messageEvents.js";
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -51,27 +51,17 @@ export function validateSessionId(request, _response, next) {
   return next();
 }
 
-// Validate at the persistence boundary; keep SDK/provider extras in messages intact.
-function turnView(messages) {
+// Validate assistant/tool message transcripts at the persistence boundary; keep SDK extras intact.
+function parseAssistantTranscript(llmMessages) {
   function invalid(message) {
-    throw invalidRequest([{ field: "messages", message }]);
+    throw invalidRequest([{ field: "llmMessages", message }]);
   }
-  if (!Array.isArray(messages) || messages.length < 1 || messages.length > 100) {
-    invalid("messages must contain 1 to 100 model messages");
-  }
-  const first = messages[0];
-  if (
-    !isObject(first) ||
-    first.role !== "user" ||
-    typeof first.content !== "string" ||
-    !first.content.trim() ||
-    first.content.length > 4000
-  ) {
-    invalid("The first message must contain the original user input");
+  if (!Array.isArray(llmMessages) || llmMessages.length < 1 || llmMessages.length > 100) {
+    invalid("llmMessages must contain 1 to 100 model messages");
   }
   const pending = new Map();
   const seen = new Set();
-  for (const message of messages.slice(1)) {
+  for (const message of llmMessages) {
     if (!isObject(message)) invalid("Each message must be a JSON object");
     if (message.role === "assistant") {
       if (pending.size) invalid("Tool results must precede the next assistant message");
@@ -110,34 +100,47 @@ function turnView(messages) {
       if (!isObject(result)) invalid("Tool content must encode a result object");
       pending.delete(message.tool_call_id);
     } else {
-      invalid("Only assistant and tool messages may follow the initial user message");
+      invalid("llmMessages may only contain assistant and tool messages");
     }
   }
-  const last = messages.at(-1);
+  const last = llmMessages.at(-1);
   const finalText =
     last.role === "assistant" && !last.tool_calls?.length && typeof last.content === "string"
       ? last.content.trim()
       : null;
   if (pending.size || !finalText) {
-    invalid("A completed turn must resolve every tool call and end with assistant text");
+    invalid("An assistant message must resolve every tool call and end with assistant text");
   }
   return {
-    userMessage: first.content.trim(),
-    assistantMessage: finalText,
-    events: toTurnEvents(messages),
+    content: finalText,
+    events: toMessageEvents(llmMessages),
   };
 }
 
-export function validateCreateTurn(request, _response, next) {
+export function validateCreateMessage(request, _response, next) {
   const body = requestBody(request);
   const fields = [];
-  rejectUnknownFields(body, new Set(["turnId", "messages"]), fields);
-  const turnId = parseUuid(body.turnId, "turnId", fields);
-  if (fields.length) throw invalidRequest(fields);
-  request.validatedBody = {
-    turnId,
-    messages: body.messages,
-    view: turnView(body.messages),
-  };
-  next();
+  if (body.role === "user") {
+    rejectUnknownFields(body, new Set(["role", "content"]), fields);
+    const content = typeof body.content === "string" ? body.content.trim() : "";
+    if (!content || content.length > 4000) {
+      fields.push({ field: "content", message: "content must contain 1 to 4000 characters" });
+    }
+    if (fields.length) throw invalidRequest(fields);
+    request.validatedBody = { role: "user", content };
+    return next();
+  }
+  if (body.role === "assistant") {
+    rejectUnknownFields(body, new Set(["role", "llmMessages"]), fields);
+    if (fields.length) throw invalidRequest(fields);
+    const { content, events } = parseAssistantTranscript(body.llmMessages);
+    request.validatedBody = {
+      role: "assistant",
+      content,
+      events,
+      llmMessages: body.llmMessages,
+    };
+    return next();
+  }
+  throw invalidRequest([{ field: "role", message: "role must be user or assistant" }]);
 }

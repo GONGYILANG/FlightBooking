@@ -20,7 +20,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone as datetime_timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -345,17 +345,26 @@ class BackendClient:
     def get_session(self, session_id: str, access_token: str) -> BackendResponse:
         return self._request("GET", f"/api/sessions/{session_id}", access_token=access_token)
 
-    def save_turn(
+    def append_user_message(
+        self, session_id: str, content: str, access_token: str,
+    ) -> BackendResponse:
+        return self._request(
+            "POST",
+            f"/api/sessions/{session_id}/messages",
+            json_body={"role": "user", "content": content},
+            access_token=access_token,
+        )
+
+    def append_assistant_message(
         self,
         session_id: str,
-        turn_id: str,
-        messages: list[dict[str, Any]],
+        llm_messages: list[dict[str, Any]],
         access_token: str,
     ) -> BackendResponse:
         return self._request(
             "POST",
-            f"/api/sessions/{session_id}/turns",
-            json_body={"turnId": turn_id, "messages": messages},
+            f"/api/sessions/{session_id}/messages",
+            json_body={"role": "assistant", "llmMessages": llm_messages},
             access_token=access_token,
         )
 
@@ -777,6 +786,140 @@ class FlightBookingAssistant:
                     {
                         "role": "tool",
                         "tool_call_id": tool_call.id,
+                        "content": json.dumps(
+                            result, ensure_ascii=False, separators=(",", ":")
+                        ),
+                    }
+                )
+
+        raise ToolLoopLimitError(
+            "DeepSeek exceeded the maximum number of tool-calling rounds"
+        )
+
+    def respond_stream(
+        self,
+        history: list[Any],
+        user_message: str,
+        *,
+        access_token: str | None,
+        request_id: str,
+    ) -> Iterator[dict[str, Any]]:
+        """Stream a DeepSeek tool-calling reply, yielding tool_start and delta events."""
+
+        content = user_message.strip()
+        if not content:
+            raise ValueError("user_message cannot be empty")
+
+        history.append({"role": "user", "content": content})
+        context = RequestContext(
+            access_token=access_token,
+            request_id=request_id,
+        )
+        booking_attempted = False
+
+        for _round in range(self.max_tool_rounds):
+            stream = self.deepseek_client.chat.completions.create(
+                model=self.model,
+                messages=history,
+                tools=TOOLS,
+                stream=True,
+            )
+            content_parts: list[str] = []
+            reasoning_parts: list[str] = []
+            tool_calls_by_index: dict[int, dict[str, Any]] = {}
+            saw_choice = False
+            try:
+                for chunk in stream:
+                    choices = getattr(chunk, "choices", None)
+                    if not choices:
+                        continue
+                    saw_choice = True
+                    delta = choices[0].delta
+                    reasoning_piece = getattr(delta, "reasoning_content", None)
+                    if isinstance(reasoning_piece, str) and reasoning_piece:
+                        reasoning_parts.append(reasoning_piece)
+                    content_piece = getattr(delta, "content", None)
+                    if isinstance(content_piece, str) and content_piece:
+                        content_parts.append(content_piece)
+                        if not tool_calls_by_index:
+                            yield {"type": "delta", "content": content_piece}
+                    delta_tool_calls = getattr(delta, "tool_calls", None) or []
+                    for tc_delta in delta_tool_calls:
+                        idx = getattr(tc_delta, "index", None)
+                        if idx is None:
+                            idx = len(tool_calls_by_index)
+                        entry = tool_calls_by_index.setdefault(
+                            idx,
+                            {
+                                "id": "",
+                                "type": "function",
+                                "function": {"name": "", "arguments": ""},
+                            },
+                        )
+                        tc_id = getattr(tc_delta, "id", None)
+                        if tc_id:
+                            entry["id"] += tc_id
+                        tc_type = getattr(tc_delta, "type", None)
+                        if tc_type:
+                            entry["type"] = tc_type
+                        fn = getattr(tc_delta, "function", None)
+                        if fn is not None:
+                            fn_name = getattr(fn, "name", None)
+                            if fn_name:
+                                entry["function"]["name"] += fn_name
+                            fn_args = getattr(fn, "arguments", None)
+                            if fn_args:
+                                entry["function"]["arguments"] += fn_args
+            finally:
+                close = getattr(stream, "close", None)
+                if callable(close):
+                    close()
+
+            if not saw_choice:
+                raise AssistantResponseError("DeepSeek returned no completion choice")
+
+            assembled_content = "".join(content_parts)
+            assembled_reasoning = "".join(reasoning_parts)
+            assembled_tool_calls = [
+                tool_calls_by_index[idx] for idx in sorted(tool_calls_by_index)
+            ]
+            assistant_message: dict[str, Any] = {
+                "role": "assistant",
+                "content": assembled_content if assembled_content else None,
+            }
+            if assembled_reasoning:
+                assistant_message["reasoning_content"] = assembled_reasoning
+            if assembled_tool_calls:
+                assistant_message["tool_calls"] = assembled_tool_calls
+            history.append(assistant_message)
+
+            if not assembled_tool_calls:
+                if not assembled_content.strip():
+                    raise AssistantResponseError(
+                        "DeepSeek returned neither a tool call nor response text"
+                    )
+                return
+
+            for tool_call in assembled_tool_calls:
+                function = tool_call["function"]
+                tool_name = function["name"]
+                yield {"type": "tool_start", "tool": tool_name}
+                if tool_name == "create_booking" and booking_attempted:
+                    result = ToolExecutor._error(
+                        409,
+                        "BOOKING_TURN_LIMIT",
+                        "create_booking was already attempted this turn; do not call it again.",
+                    )
+                else:
+                    if tool_name == "create_booking":
+                        booking_attempted = True
+                    result = self.tool_executor.execute(
+                        tool_name, function["arguments"], context
+                    )
+                history.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tool_call["id"],
                         "content": json.dumps(
                             result, ensure_ascii=False, separators=(",", ":")
                         ),

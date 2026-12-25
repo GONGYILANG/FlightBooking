@@ -15,7 +15,6 @@ import uuid
 from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
-from openai.types.chat import ChatCompletionMessage
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "middle"))
@@ -29,8 +28,8 @@ import { testDatabaseName } from './src/scripts/testDatabase.js';
 import app from './src/app.js';
 import jwt from 'jsonwebtoken';
 import { connectDatabase, disconnectDatabase } from './src/config/database.js';
+import Message from './src/models/Message.js';
 import Session from './src/models/Session.js';
-import Turn from './src/models/Turn.js';
 import User from './src/models/User.js';
 let user, server;
 try {
@@ -43,7 +42,7 @@ try {
   clearTimeout(deadline);
   if (connection.name !== testDatabaseName) throw new Error('Wrong test database');
   console.log(JSON.stringify({phase: 'Creating indexes and a temporary test user'}));
-  await Promise.all([Session.init(), Turn.init(), User.init()]);
+  await Promise.all([Session.init(), Message.init(), User.init()]);
   user = await User.create({email: 'middle-integration-' + randomUUID() + '@example.com',
     displayName: 'Middle integration', passwordHash: 'unused', status: 'ACTIVE'});
   const token = jwt.sign({type: 'access'}, process.env.JWT_SECRET, {
@@ -59,13 +58,47 @@ try {
   if (server) await new Promise(resolve => server.close(resolve));
   if (user) {
     const sessions = await Session.find({user: user._id}).select('_id');
-    await Turn.deleteMany({session: {$in: sessions.map(item => item._id)}});
+    await Message.deleteMany({session: {$in: sessions.map(item => item._id)}});
     await Session.deleteMany({user: user._id});
     await User.deleteOne({_id: user._id});
   }
   await disconnectDatabase();
 }
 """
+
+
+class FakeStream:
+    def __init__(self, chunks, *, error=None):
+        self._chunks = list(chunks)
+        self._error = error
+
+    def __iter__(self):
+        for item in self._chunks:
+            yield item
+        if self._error is not None:
+            raise self._error
+
+
+def chunk(*, content=None, reasoning_content=None, tool_calls=None):
+    return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(
+        content=content, reasoning_content=reasoning_content, tool_calls=tool_calls,
+    ))])
+
+
+def parse_sse(text: str) -> list[tuple[str, dict]]:
+    events = []
+    for block in text.replace("\r\n", "\n").split("\n\n"):
+        if not block.strip():
+            continue
+        event_name = ""
+        data_lines = []
+        for line in block.split("\n"):
+            if line.startswith("event:"):
+                event_name = line[len("event:"):].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[len("data:"):].strip())
+        events.append((event_name, json.loads("\n".join(data_lines))))
+    return events
 
 
 def main():
@@ -84,18 +117,22 @@ def main():
             if "url" in ready:
                 break
             print(ready["phase"], flush=True)
-        print("Testing FastAPI against the real REST backend", flush=True)
+        print("Testing FastAPI SSE streaming against the real REST backend", flush=True)
         backend = resolution.BackendClient(ready["url"], timeout_seconds=30)
         captured = []
-        tool_message = ChatCompletionMessage(role="assistant", content=None,
-            reasoning_content="Read bookings before answering.", tool_calls=[{
-                "id": "call-bookings", "type": "function",
-                "function": {"name": "list_my_bookings", "arguments": '{"page":1}'},
-            }])
-        replies = iter([tool_message, ChatCompletionMessage(role="assistant", content="No bookings.")])
+        tool_stream = FakeStream([
+            chunk(reasoning_content="Read bookings before answering."),
+            chunk(tool_calls=[SimpleNamespace(
+                index=0, id="call-bookings", type="function",
+                function=SimpleNamespace(name="list_my_bookings", arguments='{"page":1}'),
+            )]),
+        ])
+        replies = iter([tool_stream, FakeStream([chunk(content="No "), chunk(content="bookings.")])])
+
         def completion(**kwargs):
             captured.append(copy.deepcopy(resolution.serialize_messages(kwargs["messages"])))
-            return SimpleNamespace(choices=[SimpleNamespace(message=next(replies))])
+            return next(replies)
+
         model = Mock()
         model.create.side_effect = completion
         assistant = resolution.FlightBookingAssistant(
@@ -105,37 +142,42 @@ def main():
         middle_app.app.dependency_overrides[middle_app.get_backend] = lambda: backend
         with patch.object(middle_app, "_assistant", assistant), TestClient(middle_app.app) as client:
             headers = {"Authorization": "Bearer " + ready["token"]}
-            body = {"sessionId": str(uuid.uuid4()), "requestId": str(uuid.uuid4()), "message": "Show my bookings"}
+            session_id = str(uuid.uuid4())
+            body = {"sessionId": session_id, "requestId": str(uuid.uuid4()), "message": "Show my bookings"}
             first = client.post("/api/chat", headers=headers, json=body)
             assert first.status_code == 200, first.text
-            session_id = body["sessionId"]
+            first_events = parse_sse(first.text)
+            assert [name for name, _ in first_events] == ["tool_start", "delta", "delta", "done"], first_events
             stored = backend.get_session(session_id, ready["token"]).body["data"]["session"]
-            messages = stored["turns"][0]["messages"]
-            assert [item["role"] for item in messages] == ["user", "assistant", "tool", "assistant"]
-            assert messages[1]["reasoning_content"] == tool_message.reasoning_content
-            assert first.json()["events"] == stored["turns"][0]["view"]["events"]
-            duplicate = client.post("/api/chat", headers=headers, json=body)
-            assert duplicate.status_code == 409, duplicate.text
-            assert duplicate.json()["detail"]["code"] == "TURN_ID_CONFLICT"
-            replies = iter([ChatCompletionMessage(role="assistant", content="There are no bookings to cancel.")])
+            assert [item["role"] for item in stored["messages"]] == ["user", "assistant"]
+            llm_messages = stored["messages"][1]["llmMessages"]
+            assert [item["role"] for item in llm_messages] == ["assistant", "tool", "assistant"]
+            assert llm_messages[0]["reasoning_content"] == "Read bookings before answering."
+            assert first_events[-1][1]["events"] == stored["messages"][1]["events"]
+
+            # Follow-up restores full llmMessages context.
+            replies = iter([FakeStream([chunk(content="There are no bookings to cancel.")])])
             body.update(requestId=str(uuid.uuid4()), message="Can I cancel the first one?")
             followup = client.post("/api/chat", headers=headers, json=body)
             assert followup.status_code == 200, followup.text
-            assert captured[-1][1:-1] == messages
-            model.create.side_effect = resolution.AssistantResponseError("Test provider failure")
+            assert captured[-1][2:-1] == llm_messages
+
+            # Mid-stream failure leaves the user message saved and omits assistant.
+            replies = iter([FakeStream([], error=resolution.AssistantResponseError("Test provider failure"))])
             body.update(requestId=str(uuid.uuid4()), message="Try again")
             failed = client.post("/api/chat", headers=headers, json=body)
-            assert failed.status_code == 502, failed.text
+            assert failed.status_code == 200, failed.text
+            assert parse_sse(failed.text) == [("error", {"code": "AI_RESPONSE_ERROR", "message": "Test provider failure"})]
+
             view = client.get(f"/api/chat/sessions/{session_id}", headers=headers).json()["data"]["session"]
-            # Failed turn is discarded and not persisted.
-            assert [turn["sequence"] for turn in view["turns"]] == [1, 2]
-            assert all("messages" not in turn and "status" not in turn and "error" not in turn for turn in view["turns"])
+            assert [msg["role"] for msg in view["messages"]] == ["user", "assistant", "user", "assistant", "user"]
+            assert all("sequence" not in msg and "llmMessages" not in msg for msg in view["messages"])
             assert "reasoning_content" not in json.dumps(view)
             listing = client.get("/api/chat/sessions", headers=headers).json()["data"]["sessions"]
             assert any(item["sessionId"] == session_id for item in listing)
             assert client.delete(f"/api/chat/{session_id}", headers=headers).status_code == 204
             assert backend.get_session(session_id, ready["token"]).status_code == 404
-        print("PASS: real REST persistence, SDK/tool transcript, context restore, discarded failure and deletion")
+        print("PASS: real REST message persistence, SSE stream, SDK/tool transcript, context restore, failure and deletion")
     finally:
         middle_app.app.dependency_overrides.clear()
         try:

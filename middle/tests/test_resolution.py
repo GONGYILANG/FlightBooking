@@ -163,15 +163,17 @@ class BackendClientTests(unittest.TestCase):
 
     def test_session_endpoints_forward_ids_bodies_and_bearer_tokens(self) -> None:
         client = resolution.BackendClient("http://localhost:3000")
-        session_id, turn_id = str(uuid.uuid4()), str(uuid.uuid4())
-        messages = [{"role": "user", "content": "Hello"}]
+        session_id = str(uuid.uuid4())
+        llm_messages = [{"role": "assistant", "content": "Hello"}]
         base = f"/api/sessions/{session_id}"
         cases = [
             (lambda: client.create_session(session_id, "jwt"), "POST", "/api/sessions", {"sessionId": session_id}),
             (lambda: client.list_sessions("jwt"), "GET", "/api/sessions", None),
             (lambda: client.get_session(session_id, "jwt"), "GET", base, None),
-            (lambda: client.save_turn(session_id, turn_id, messages, "jwt"), "POST", base + "/turns",
-             {"turnId": turn_id, "messages": messages}),
+            (lambda: client.append_user_message(session_id, "Hello", "jwt"), "POST", base + "/messages",
+             {"role": "user", "content": "Hello"}),
+            (lambda: client.append_assistant_message(session_id, llm_messages, "jwt"), "POST", base + "/messages",
+             {"role": "assistant", "llmMessages": llm_messages}),
             (lambda: client.delete_session(session_id, "jwt"), "DELETE", base, None),
         ]
         for invoke, method, path, body in cases:
@@ -479,6 +481,81 @@ class AssistantLoopTests(unittest.TestCase):
         self.assertNotIn("must-not-reach-deepseek", json.dumps(second_messages, default=str))
         self.assertIs(second_messages[2], tool_message)
         self.assertEqual(backend.calls, [("search_airports", "Beijing", 5, "fuzzy")])
+
+    def test_respond_stream_reassembles_chunked_tool_calls_streams_deltas_and_closes_on_abort(self) -> None:
+        class FakeStream:
+            def __init__(self, chunks):
+                self._chunks = list(chunks)
+                self.closed = False
+
+            def __iter__(self):
+                return iter(self._chunks)
+
+            def close(self):
+                self.closed = True
+
+        def chunk(*, content=None, reasoning_content=None, tool_calls=None):
+            delta = SimpleNamespace(
+                content=content, reasoning_content=reasoning_content, tool_calls=tool_calls
+            )
+            return SimpleNamespace(choices=[SimpleNamespace(delta=delta)])
+
+        def tc(index, *, call_id=None, name=None, arguments=None):
+            fn = SimpleNamespace(name=name, arguments=arguments)
+            return SimpleNamespace(index=index, id=call_id, type="function" if call_id else None, function=fn)
+
+        streams = [
+            FakeStream([
+                chunk(reasoning_content="Need "),
+                chunk(reasoning_content="airport."),
+                chunk(tool_calls=[tc(0, call_id="call_1", name="search_", arguments='{"query":"Bei')]),
+                chunk(tool_calls=[tc(0, name="airports", arguments='jing","match":"fuzzy"}')]),
+            ]),
+            FakeStream([
+                chunk(content="北京"),
+                chunk(content="有 PEK。"),
+            ]),
+        ]
+
+        class StreamingCompletions:
+            def __init__(self):
+                self.requests = []
+
+            def create(self, **kwargs):
+                self.requests.append(kwargs)
+                return streams.pop(0)
+
+        completions = StreamingCompletions()
+        backend = FakeBackend()
+        assistant = resolution.FlightBookingAssistant(
+            deepseek_client=SimpleNamespace(chat=SimpleNamespace(completions=completions)),
+            tool_executor=resolution.ToolExecutor(backend),
+        )
+        history = assistant.new_history()
+        events = list(
+            assistant.respond_stream(
+                history, "查北京机场", access_token="jwt", request_id=str(uuid.uuid4())
+            )
+        )
+        self.assertEqual(events, [
+            {"type": "tool_start", "tool": "search_airports"},
+            {"type": "delta", "content": "北京"},
+            {"type": "delta", "content": "有 PEK。"},
+        ])
+        self.assertTrue(completions.requests[0]["stream"])
+        self.assertEqual(history[2]["reasoning_content"], "Need airport.")
+        self.assertEqual(history[2]["tool_calls"][0]["function"]["name"], "search_airports")
+        self.assertEqual(history[4], {"role": "assistant", "content": "北京有 PEK。"})
+
+        # Closing the generator mid-stream closes the underlying DeepSeek stream immediately.
+        abort_stream = FakeStream([chunk(content="Part 1"), chunk(content="Part 2")])
+        streams.append(abort_stream)
+        gen = assistant.respond_stream(
+            assistant.new_history(), "Stop me", access_token="jwt", request_id=str(uuid.uuid4())
+        )
+        self.assertEqual(next(gen), {"type": "delta", "content": "Part 1"})
+        gen.close()
+        self.assertTrue(abort_stream.closed)
 
 
 if __name__ == "__main__":

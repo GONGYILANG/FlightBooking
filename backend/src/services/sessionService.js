@@ -1,6 +1,6 @@
 import { serviceError } from "../errors.js";
+import Message from "../models/Message.js";
 import Session from "../models/Session.js";
-import Turn from "../models/Turn.js";
 
 function toIsoString(value) {
   return new Date(value).toISOString();
@@ -16,15 +16,19 @@ function toSessionSummary(session) {
   };
 }
 
-function toTurnResponse(turn) {
-  return {
-    turnId: turn.turnId,
-    sequence: turn.sequence,
-    messages: turn.messages,
-    view: turn.view,
-    createdAt: toIsoString(turn.createdAt),
-    updatedAt: toIsoString(turn.updatedAt),
+function toMessageResponse(message) {
+  const result = {
+    id: message._id.toString(),
+    sequence: message.sequence,
+    role: message.role,
+    content: message.content,
+    createdAt: toIsoString(message.createdAt),
   };
+  if (message.role === "assistant") {
+    result.events = message.events ?? [];
+    result.llmMessages = message.llmMessages ?? [];
+  }
+  return result;
 }
 
 function sessionNotFound() {
@@ -54,7 +58,7 @@ export async function createSession({ userId, sessionId }) {
 }
 
 export async function listSessionsForUser({ userId }) {
-  // return all summaries for sidebar restoration; paginate if histories grow large.
+  // Return all summaries for sidebar restoration; paginate if histories grow large.
   const sessions = await Session.find({ user: userId, deleting: { $ne: true } })
     .select("sessionId title createdAt updatedAt lastAccess")
     .sort({ lastAccess: -1, _id: -1 })
@@ -62,7 +66,7 @@ export async function listSessionsForUser({ userId }) {
   return { sessions: sessions.map(toSessionSummary) };
 }
 
-// Refreshes `lastAccess` and returns the session summary with turns ordered by creation sequence.
+// Refreshes `lastAccess` and returns the session summary with messages ordered by sequence.
 export async function getSessionForUser({ userId, sessionId }) {
   const session = await Session.findOneAndUpdate(
     { sessionId, user: userId, deleting: { $ne: true } },
@@ -72,8 +76,8 @@ export async function getSessionForUser({ userId, sessionId }) {
   if (!session) {
     throw sessionNotFound();
   }
-  const turns = await Turn.find({ session: session._id }).sort({ sequence: 1 }).lean();
-  return { ...toSessionSummary(session), turns: turns.map(toTurnResponse) };
+  const messages = await Message.find({ session: session._id }).sort({ sequence: 1 }).lean();
+  return { ...toSessionSummary(session), messages: messages.map(toMessageResponse) };
 }
 
 async function ownedSession(userId, sessionId) {
@@ -86,61 +90,55 @@ async function ownedSession(userId, sessionId) {
   return session;
 }
 
-// Allocates a monotonic sequence number and persists one completed turn in a single write.
-export async function createTurn({ userId, sessionId, turnId, messages, view }) {
+// Allocates a monotonic sequence number and appends a single user or assistant message.
+export async function createMessage({ userId, sessionId, role, content, events, llmMessages }) {
   const session = await ownedSession(userId, sessionId);
-  const existing = await Turn.exists({ session: session._id, turnId });
-  if (existing) {
-    throw serviceError("TURN_ID_CONFLICT", "turnId already exists in this session", 409);
-  }
   const allocated = await Session.findOneAndUpdate(
     { _id: session._id, deleting: { $ne: true } },
     { $inc: { nextSequence: 1 } },
     { returnDocument: "after" },
   ).lean();
   if (!allocated) throw sessionNotFound();
-  let turn;
-  try {
-    turn = (
-      await Turn.create({
-        session: session._id,
-        turnId,
-        sequence: allocated.nextSequence,
-        messages,
-        view,
-      })
-    ).toObject();
-  } catch (error) {
-    if (error?.code === 11000) {
-      throw serviceError("TURN_ID_CONFLICT", "turnId already exists in this session", 409);
-    }
-    throw error;
+
+  const doc = {
+    session: session._id,
+    sequence: allocated.nextSequence,
+    role,
+    content,
+  };
+  if (role === "assistant") {
+    doc.events = events;
+    doc.llmMessages = llmMessages;
   }
+  const message = (await Message.create(doc)).toObject();
 
   const changes = { lastAccess: new Date() };
-  if (turn.sequence === 1) changes.title = turn.view.userMessage.slice(0, 80);
+  // Title is decided strictly by the first user message (sequence 1) and never changed thereafter.
+  if (role === "user" && message.sequence === 1) {
+    changes.title = content.slice(0, 80);
+  }
   const updated = await Session.updateOne(
     { _id: session._id, deleting: { $ne: true } },
     { $set: changes },
   );
   if (!updated.matchedCount) {
-    // A concurrent delete can finish before an in-flight turn insert does.
-    await Turn.deleteOne({ _id: turn._id });
+    // A concurrent delete can finish before an in-flight message insert does.
+    await Message.deleteOne({ _id: message._id });
     throw sessionNotFound();
   }
 
-  return { turn: toTurnResponse(turn) };
+  return { message: toMessageResponse(message) };
 }
 
 export async function deleteSessionForUser({ userId, sessionId }) {
-  // The marker also fences in-flight turn writes in createTurn, so a delete
-  // cannot leave orphan turns. Keep it even though Atlas supports transactions.
+  // The marker also fences in-flight message writes in createMessage, so a delete
+  // cannot leave orphan messages. Keep it even though Atlas supports transactions.
   const session = await Session.findOneAndUpdate(
     { sessionId, user: userId },
     { $set: { deleting: true } },
     { returnDocument: "after" },
   ).lean();
   if (!session) return;
-  await Turn.deleteMany({ session: session._id });
+  await Message.deleteMany({ session: session._id });
   await Session.deleteOne({ _id: session._id });
 }

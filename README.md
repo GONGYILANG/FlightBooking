@@ -129,7 +129,7 @@ Booking creation and individual cancellation use **cross-collection transactions
 | Flights | Flight details and searches by route, local departure date, passengers, and filters, with sorting and pagination. |
 | Bookings | Create reservations, list and inspect the user's bookings, and cancel eligible bookings. |
 | Sessions | Create, list, retrieve, and delete user-owned conversations. |
-| Turns | Save each completed conversation round, its sequence, full message transcript, and derived UI view. |
+| Messages | Append ordered `user` and `assistant` messages, storing full tool transcripts and derived UI event cards on assistant replies. |
 | Administration | Manage user status, bookings, flight prices, schedules, and operational status. |
 | Health | Report service and database connectivity. |
 
@@ -139,11 +139,11 @@ See the [backend API reference](docs/api-reference.md) for routes and data contr
 
 Built with **Python and FastAPI**, connecting the chat interface to **DeepSeek's Chat Completions API**. The model requests tools for airport lookup, flight search, booking, and cancellation. The middle layer validates tool arguments, calls the Node.js APIs, and returns tool results to the model until it produces a final reply.
 
-Conversations are persisted through the backend's **Sessions and Turns APIs**, without a separate Python database connection. Each completed turn is saved in a single write after the model finishes responding; failed turns are discarded with a `502` response. Saved conversations remain available across restarts until explicitly deleted.
+Conversations are persisted through the backend's **Sessions and Messages APIs**, without a separate Python database connection. Each user message is saved immediately, and replies stream back to the browser via Server-Sent Events (`text/event-stream`) using DeepSeek `stream=True`. Completed assistant replies (with tool results and cards) are persisted when the stream finishes; interrupted or failed streams leave only the saved user message.
 
-Saved transcripts restore model context, while `Turn.view` supplies user/assistant text and event cards to the frontend. Bearer tokens stay outside model messages. Run one worker and one service instance because conversation execution locks are process-local.
+Saved assistant transcripts restore model context (skipping unanswered user prompts), while public message views supply text, timestamps, and event cards to the frontend. Bearer tokens stay outside model messages. Run one worker and one service instance because conversation execution locks are process-local.
 
-See the [middle-layer README](middle/README.md) for setup, restoration routes, and error handling.
+See the [middle-layer README](middle/README.md) for setup, SSE streaming protocol, and restoration routes.
 
 ## Frontend — `frontend/`
 
@@ -153,7 +153,7 @@ Built with **Vue 3, TypeScript, and Vite**, using **Pinia** for state management
 - **Element Plus** provides forms, inputs, tables, pagination, drawers, and dialogs.
 - **lucide-vue-next** provides reusable icon components.
 
-The interface supports registration/login, flight search and review, booking management, profiles, and AI chat. The chat sidebar loads the current user's sessions and restores ordered `Turn.view` messages and event cards from the middle layer instead of caching transcripts in browser storage.
+The interface supports registration/login, flight search and review, booking management, profiles, and streaming AI chat with stop-generation support. The chat sidebar loads the current user's sessions and restores ordered messages and event cards from the middle layer instead of caching transcripts in browser storage.
 
 Browser requests use `/api/*` for the Node.js backend and `/chat-api/*` for FastAPI. Both booking paths share the same backend validation and inventory rules.
 

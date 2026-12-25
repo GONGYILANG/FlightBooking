@@ -4,8 +4,9 @@ import test from 'node:test'
 import {
   ApiError, cancelBooking, createBooking, deleteChat, getBooking, getChatSession,
   getFlight, getFlightSeats, getHealth, getMe, listAirlines, listBookings, listChatSessions, login,
-  logout, register, request, requestBody, searchAirports, searchFlights, sendChat,
+  logout, register, request, requestBody, searchAirports, searchFlights, streamChat,
   setAccessToken, setUnauthorizedHandler,
+  type ChatStreamEvent,
 } from '../api.ts'
 import {
   cancelAdminBooking, getAdminUser, listAdminBookings, listAdminUsers, updateAdminUserStatus,
@@ -135,10 +136,61 @@ test('booking creation sends selected seats and preserves idempotent replay meta
   })
 })
 
-test('chat preserves structured tool events', async () => {
-  mockJson({ sessionId: 'session', requestId: 'request', message: 'Found one.', events: [{ tool: 'search_flights', result: { ok: true, status: 200, data: { flights: [] } } }] })
-  const result = await sendChat('Find a flight', 'session', 'request')
-  assert.equal(result.events[0]?.tool, 'search_flights')
+test('streamChat parses chunked SSE tool_start, delta, done, error, and truncated streams', async () => {
+  const encoder = new TextEncoder()
+  const chunks = [
+    'event: tool_start\ndata: {"tool":"search_flights"}\n\nevent: del',
+    'ta\ndata: {"content":"Found "}\n\nevent: delta\ndata: {"content":"one."}\n\n',
+    'event: done\ndata: {"events":[{"tool":"search_flights","result":{"ok":true,"status":200,"data":{"flights":[]}}}],"createdAt":"2026-09-22T10:00:00.000Z"}\n\n',
+  ]
+  globalThis.fetch = (async () =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          for (const part of chunks) controller.enqueue(encoder.encode(part))
+          controller.close()
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+    )) as typeof fetch
+
+  let opened = false
+  const received: ChatStreamEvent[] = []
+  await streamChat('Find a flight', 'session', 'request', {
+    onOpen: () => { opened = true },
+    onEvent: (event) => received.push(event),
+  })
+  assert.equal(opened, true)
+  assert.deepEqual(
+    received.map((item) => item.type),
+    ['tool_start', 'delta', 'delta', 'done'],
+  )
+  assert.equal(received[3]?.type === 'done' && received[3].events[0]?.tool, 'search_flights')
+
+  // Mid-stream SSE error rejects with ApiError.
+  globalThis.fetch = (async () =>
+    new Response('event: error\ndata: {"code":"AI_RESPONSE_ERROR","message":"Provider stopped"}\n\n', {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    })) as typeof fetch
+  await assert.rejects(
+    streamChat('Hi', 'session', 'request', { onEvent: () => {} }),
+    (reason: unknown) =>
+      reason instanceof ApiError &&
+      reason.code === 'AI_RESPONSE_ERROR' &&
+      reason.message === 'Provider stopped',
+  )
+
+  // Silent EOF without done rejects as STREAM_INTERRUPTED.
+  globalThis.fetch = (async () =>
+    new Response('event: delta\ndata: {"content":"Half"}\n\n', {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    })) as typeof fetch
+  await assert.rejects(
+    streamChat('Hi', 'session', 'request', { onEvent: () => {} }),
+    (reason: unknown) => reason instanceof ApiError && reason.code === 'STREAM_INTERRUPTED',
+  )
 })
 
 test('logout and chat deletion send bearer authentication and accept 204', async () => {

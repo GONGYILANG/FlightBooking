@@ -1,11 +1,11 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { deleteChat, getChatSession, listChatSessions, sendChat } from '../api.ts'
+import { deleteChat, getChatSession, listChatSessions, streamChat } from '../api.ts'
 import { errorMessage } from '../lib.ts'
-import type { ChatSession, ChatTurn } from '../types'
+import type { ChatMessage, ChatSession } from '../types'
 
-// Sidebar session summary returned by GET /chat/sessions (excludes turns).
-type SessionSummary = Omit<ChatSession, 'turns'>
+// Sidebar session summary returned by GET /chat/sessions (excludes messages).
+type SessionSummary = Omit<ChatSession, 'messages'>
 
 export const useChatStore = defineStore('chat', () => {
   // ===== 1. Sidebar session list (server summaries only; replaced directly on refresh) =====
@@ -14,13 +14,14 @@ export const useChatStore = defineStore('chat', () => {
   const listError = ref('')
   const initialized = ref(false)
 
-  // ===== 2. Active conversation (turns, derived title, and load state for the current window) =====
+  // ===== 2. Active conversation (flat messages, derived title, and load/stream state) =====
   const currentId = ref('')
-  const turns = ref<ChatTurn[]>([])
+  const messages = ref<ChatMessage[]>([])
   const loadingHistory = ref(false)
   const historyLoaded = ref(false)
   const historyError = ref('')
   const sendError = ref('')
+  const activeTool = ref('')
 
   // Whether the active session exists on the server (false for an unsaved local draft).
   const isPersisted = computed(() =>
@@ -46,7 +47,7 @@ export const useChatStore = defineStore('chat', () => {
   const sending = ref(false)
   const deleting = ref(false)
 
-  // Lock navigation and mutations while sending or deleting.
+  // Lock navigation and mutations while streaming or deleting.
   const busy = computed(() => sending.value || deleting.value)
 
   // Allow new messages when a conversation is active, history is loaded, and nothing is busy.
@@ -66,14 +67,16 @@ export const useChatStore = defineStore('chat', () => {
   let generation = 0
   let listController: AbortController | undefined
   let historyController: AbortController | undefined
+  let streamController: AbortController | undefined
 
   /** Clear the active conversation window without touching the sidebar list. */
   function resetActive() {
     currentId.value = ''
-    turns.value = []
+    messages.value = []
     historyLoaded.value = false
     historyError.value = ''
     sendError.value = ''
+    activeTool.value = ''
   }
 
   /** Start a new local draft, or reuse the current one if it is already an empty draft. */
@@ -81,12 +84,13 @@ export const useChatStore = defineStore('chat', () => {
     if (busy.value || loadingSessions.value || !initialized.value) return
     historyController?.abort()
     loadingHistory.value = false
-    if (currentId.value && !isPersisted.value && !turns.value.length) return
+    if (currentId.value && !isPersisted.value && !messages.value.length) return
     currentId.value = crypto.randomUUID()
-    turns.value = []
+    messages.value = []
     historyLoaded.value = true
     historyError.value = ''
     sendError.value = ''
+    activeTool.value = ''
   }
 
   /** Fetch sidebar summaries from the server and replace `sessions` directly. */
@@ -110,7 +114,7 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  /** Switch to (or refresh) a saved session and fetch its full turn history. */
+  /** Switch to (or refresh) a saved session and fetch its ordered message history. */
   async function select(id: string) {
     if (busy.value) return
     // Clicking the currently open unsaved draft requires no network request.
@@ -121,11 +125,12 @@ export const useChatStore = defineStore('chat', () => {
     const switching = id !== currentId.value
     currentId.value = id
     if (switching) {
-      turns.value = []
+      messages.value = []
       historyLoaded.value = false
     }
     historyError.value = ''
     sendError.value = ''
+    activeTool.value = ''
 
     // Cancel any previous history request so an older response cannot overwrite a newer selection.
     historyController?.abort()
@@ -135,7 +140,7 @@ export const useChatStore = defineStore('chat', () => {
     try {
       const { session } = await getChatSession(id, controller.signal)
       if (controller.signal.aborted) return
-      turns.value = [...session.turns]
+      messages.value = [...session.messages]
       historyLoaded.value = true
       historyError.value = ''
     } catch (reason) {
@@ -160,11 +165,16 @@ export const useChatStore = defineStore('chat', () => {
     else createConversation()
   }
 
+  /** Abort the currently streaming assistant reply (Option 1: keep user message, drop partial reply). */
+  function stop() {
+    streamController?.abort()
+  }
+
   /**
-   * Send a user message:
-   * 1. Optimistically append the user's turn.
-   * 2. Submit to the AI middle layer.
-   * 3. On success, fill the reply and refresh the sidebar; on failure, roll back and surface `sendError`.
+   * Send a user message and stream the assistant's reply via SSE:
+   * 1. Optimistically append the user bubble and a streaming assistant placeholder.
+   * 2. Stream tool progress (`tool_start`), incremental text (`delta`), and final cards (`done`).
+   * 3. If stopped or failed mid-stream, drop only the unsaved assistant placeholder and keep the saved user message.
    */
   async function send(text: string) {
     const content = text.trim()
@@ -173,29 +183,80 @@ export const useChatStore = defineStore('chat', () => {
     const sessionId = currentId.value
     const scope = generation
     const requestId = crypto.randomUUID()
+    const userId = crypto.randomUUID()
+    const assistantId = crypto.randomUUID()
 
-    turns.value.push({
-      turnId: requestId,
-      view: { userMessage: content, assistantMessage: null, events: [] },
-    })
-    // Read back through the reactive array so subsequent mutations trigger Vue updates.
-    const turn = turns.value.at(-1)!
+    messages.value.push(
+      {
+        id: userId,
+        role: 'user',
+        content,
+        createdAt: new Date().toISOString(),
+      },
+      {
+        id: assistantId,
+        role: 'assistant',
+        content: '',
+        events: [],
+        createdAt: '',
+      },
+    )
+    // Read back through the reactive array so incremental delta appends trigger Vue updates.
+    const assistant = messages.value.at(-1)!
 
     sending.value = true
     sendError.value = ''
+    activeTool.value = ''
     historyController?.abort()
     loadingHistory.value = false
+
+    const controller = new AbortController()
+    streamController = controller
+    let userSaved = false
+
     try {
-      const reply = await sendChat(content, sessionId, requestId)
+      await streamChat(
+        content,
+        sessionId,
+        requestId,
+        {
+          onOpen() {
+            if (scope === generation) userSaved = true
+          },
+          onEvent(event) {
+            if (scope !== generation) return
+            if (event.type === 'tool_start') {
+              activeTool.value = event.tool
+            } else if (event.type === 'delta') {
+              activeTool.value = ''
+              assistant.content += event.content
+            } else if (event.type === 'done') {
+              activeTool.value = ''
+              assistant.events = event.events
+              assistant.createdAt = event.createdAt
+            }
+          },
+        },
+        controller.signal,
+      )
       if (scope !== generation) return
-      turn.view = { userMessage: content, assistantMessage: reply.message, events: reply.events }
       await loadSessions()
     } catch (reason) {
       if (scope !== generation) return
-      turns.value = turns.value.filter((item) => item.turnId !== requestId)
-      sendError.value = errorMessage(reason)
+      // Discard the unsaved assistant placeholder; roll back the user bubble only if it never reached the server.
+      messages.value = messages.value.filter(
+        (item) => item.id !== assistantId && (userSaved || item.id !== userId),
+      )
+      const aborted =
+        controller.signal.aborted || (reason instanceof DOMException && reason.name === 'AbortError')
+      if (!aborted) sendError.value = errorMessage(reason)
+      if (userSaved) await loadSessions()
     } finally {
-      if (scope === generation) sending.value = false
+      if (streamController === controller) streamController = undefined
+      if (scope === generation) {
+        activeTool.value = ''
+        sending.value = false
+      }
     }
   }
 
@@ -203,7 +264,7 @@ export const useChatStore = defineStore('chat', () => {
   async function clearCurrent() {
     if (busy.value || loadingSessions.value || loadingHistory.value || !currentId.value) return
     const sessionId = currentId.value
-    const shouldDeleteRemote = isPersisted.value || turns.value.length > 0
+    const shouldDeleteRemote = isPersisted.value || messages.value.length > 0
     const scope = generation
     deleting.value = true
     try {
@@ -226,6 +287,8 @@ export const useChatStore = defineStore('chat', () => {
     generation++
     listController?.abort()
     historyController?.abort()
+    streamController?.abort()
+    streamController = undefined
     sessions.value = []
     resetActive()
     sending.value = false
@@ -243,11 +306,12 @@ export const useChatStore = defineStore('chat', () => {
     sidebarSessions,
     currentId,
     currentTitle,
-    turns,
+    messages,
     isPersisted,
     historyLoaded,
     historyError,
     sendError,
+    activeTool,
     sending,
     deleting,
     busy,
@@ -260,6 +324,7 @@ export const useChatStore = defineStore('chat', () => {
     createConversation,
     select,
     send,
+    stop,
     clearCurrent,
     clearAll,
   }
