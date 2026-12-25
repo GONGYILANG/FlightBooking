@@ -1,14 +1,14 @@
 import { Router } from "express";
 import { authenticate } from "../middleware/authenticate.js";
 import {
-  createTurn,
+  createMessage,
   createSession,
   deleteSessionForUser,
   getSessionForUser,
   listSessionsForUser,
 } from "../services/sessionService.js";
 import {
-  validateCreateTurn,
+  validateCreateMessage,
   validateCreateSession,
   validateSessionId,
 } from "../validators/sessionValidators.js";
@@ -46,18 +46,18 @@ router.get("/:sessionId", authenticate, validateSessionId, async (request, respo
 });
 
 router.post(
-  "/:sessionId/turns",
+  "/:sessionId/messages",
   authenticate,
   validateSessionId,
-  validateCreateTurn,
+  validateCreateMessage,
   async (request, response) => {
-    const result = await createTurn({
+    const result = await createMessage({
       userId: request.user._id,
       sessionId: request.params.sessionId,
       ...request.validatedBody,
     });
     response.status(201).json({
-      data: { turn: result.turn },
+      data: { message: result.message },
     });
   },
 );

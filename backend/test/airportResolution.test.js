@@ -5,7 +5,7 @@ import express from "express";
 import airportRoutes from "../src/routes/airportRoutes.js";
 import { errorHandler } from "../src/middleware/errorHandler.js";
 import Airport from "../src/models/Airport.js";
-import { toTurnEvents } from "../src/services/turnEvents.js";
+import { toMessageEvents } from "../src/services/messageEvents.js";
 
 const app = express();
 app.use("/api/airports", airportRoutes);
@@ -70,9 +70,8 @@ test("explicit matching supports partial airport names and avoids code substring
     .expect(400);
 });
 
-test("toTurnEvents deduplicates repeated airports across a turn and skips empty airport events", () => {
+test("toMessageEvents deduplicates repeated airports across a reply and skips empty airport events", () => {
   const messages = [
-    { role: "user", content: "Find flights from Shanghai" },
     {
       role: "assistant",
       content: null,
@@ -88,7 +87,7 @@ test("toTurnEvents deduplicates repeated airports across a turn and skips empty 
     { role: "tool", tool_call_id: "c3", content: JSON.stringify({ ok: true, status: 200, data: { airports: [airports[2]] } }) },
     { role: "tool", tool_call_id: "c4", content: JSON.stringify({ ok: true, status: 200, data: { airports: [] } }) },
   ];
-  const events = toTurnEvents(messages);
+  const events = toMessageEvents(messages);
   assert.deepEqual(
     events.map((event) => event.result.data.airports.map((a) => a.iataCode)),
     [["PVG"], ["PEK"]],
