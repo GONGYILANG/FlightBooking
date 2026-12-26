@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { ElAlert, ElButton, ElDrawer, ElForm, ElFormItem, ElInput } from 'element-plus'
-import { LoaderCircle, Menu, RefreshCw, Send, Trash2, X } from 'lucide-vue-next'
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { LoaderCircle, Menu, RefreshCw, Send, Square, Trash2, X } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ConversationList from '../components/ConversationList.vue'
 import AppShell from '../components/AppShell.vue'
 import ChatEventCards from '../components/ChatEventCards.vue'
-import { errorMessage } from '../lib'
+import { errorMessage, formatMessageTime } from '../lib'
 import { useChatStore } from '../stores/chat'
 
 const chat = useChatStore()
@@ -18,6 +18,25 @@ const error = ref('')
 let followLatest = true
 let lastScrollTop = 0
 let contentObserver: ResizeObserver | undefined
+
+const toolStatusLabels: Record<string, string> = {
+  search_airports: 'Searching airports…',
+  search_flights: 'Searching flights…',
+  get_flight: 'Checking flight details…',
+  create_booking: 'Creating booking…',
+  list_my_bookings: 'Loading your bookings…',
+  cancel_booking: 'Cancelling booking…',
+}
+
+const streamingStatus = computed(() =>
+  chat.activeTool ? (toolStatusLabels[chat.activeTool] ?? 'Assistant is working…') : 'Assistant is working…',
+)
+
+const showWorkingIndicator = computed(() => {
+  if (!chat.sending) return false
+  const last = chat.messages.at(-1)
+  return Boolean(chat.activeTool || !last || last.role !== 'assistant' || !last.content)
+})
 
 function scrollToLatest() {
   const list = messageList.value
@@ -35,16 +54,16 @@ function trackScroll() {
 }
 
 onMounted(() => {
-  // Tables can finish layout after nextTick; observe content, not the fixed-height viewport.
+  // Tables and streaming deltas resize content; observe content, not the fixed-height viewport.
   contentObserver = new ResizeObserver(scrollToLatest)
   if (messageContent.value) contentObserver.observe(messageContent.value)
   void chat.initialize()
 })
 onBeforeUnmount(() => contentObserver?.disconnect())
 
-function passengersFor(turnIndex: number) {
-  for (let index = turnIndex; index >= 0; index--) {
-    const event = chat.turns[index]?.view.events.find(
+function passengersFor(messageIndex: number) {
+  for (let index = messageIndex; index >= 0; index--) {
+    const event = chat.messages[index]?.events?.find(
       (item) => item.tool === 'search_flights' && item.result.ok,
     )
     if (event?.tool === 'search_flights' && event.result.data) {
@@ -81,7 +100,7 @@ watch(
 watch(
   [
     () => chat.currentId,
-    () => chat.turns.length,
+    () => chat.messages.length,
     () => chat.loadingHistory,
     () => chat.sending,
     () => chat.sendError,
@@ -100,9 +119,11 @@ watch(
       class="grid h-[calc(100dvh-6.25rem)] min-h-0 grid-cols-1 sm:h-[calc(100dvh-4rem)]"
       :class="{ 'md:grid-cols-[280px_minmax(0,1fr)]': !sidebarCollapsed }"
     >
-      <aside id="conversation-sidebar"
+      <aside
+        id="conversation-sidebar"
         class="hidden overflow-y-auto border-r border-slate-200 bg-surface p-5"
-        :class="{ 'md:block': !sidebarCollapsed }">
+        :class="{ 'md:block': !sidebarCollapsed }"
+      >
         <ConversationList />
       </aside>
       <ElDrawer
@@ -140,7 +161,7 @@ watch(
                 AI Assistant
               </h1>
               <p class="truncate text-xs text-slate-500">
-                {{ chat.sending ? 'Waiting for assistant…' : (chat.currentTitle || 'Your conversations') }}
+                {{ chat.sending ? streamingStatus : (chat.currentTitle || 'Your conversations') }}
               </p>
             </div>
           </div>
@@ -194,7 +215,7 @@ watch(
               Loading conversation…
             </p>
             <div
-              v-else-if="chat.historyLoaded && !chat.turns.length"
+              v-else-if="chat.historyLoaded && !chat.messages.length"
               class="animate-fade-up py-12 text-center"
             >
               <h2 class="text-base font-semibold">Where would you like to go?</h2>
@@ -206,53 +227,57 @@ watch(
               </p>
             </div>
             <template v-if="!chat.loadingHistory">
-              <article
-                v-for="(turn, index) in chat.turns"
-                :key="turn.turnId"
-                class="mb-6 grid min-w-0 gap-4"
+              <template v-for="(message, index) in chat.messages" :key="message.id">
+                <article
+                  v-if="message.role === 'user' || message.content || message.events?.length"
+                  class="mb-5 grid min-w-0 gap-3"
+                >
+                  <div v-if="message.role === 'user'" class="grid justify-items-end gap-1">
+                    <div class="flex items-center gap-2 text-xs text-slate-500">
+                      <span v-if="message.createdAt">{{ formatMessageTime(message.createdAt) }}</span>
+                      <span>You</span>
+                    </div>
+                    <div
+                      class="max-w-full rounded-xl bg-[#1d4ed8] px-4 py-3 text-sm leading-6
+                       wrap-anywhere whitespace-pre-wrap text-white shadow-sm sm:max-w-[85%]"
+                    >
+                      {{ message.content }}
+                    </div>
+                  </div>
+                  <div v-else class="grid min-w-0 justify-items-start gap-3">
+                    <div class="flex items-center gap-2 text-xs text-slate-500">
+                      <span>Assistant</span>
+                      <span v-if="message.createdAt">{{ formatMessageTime(message.createdAt) }}</span>
+                    </div>
+                    <div
+                      v-if="message.content"
+                      class="max-w-full rounded-xl border border-slate-200 bg-surface px-4 py-3
+                       text-sm leading-6 wrap-anywhere whitespace-pre-wrap text-slate-800 shadow-sm
+                       shadow-slate-900/5 sm:max-w-[85%]"
+                    >
+                      {{ message.content }}
+                    </div>
+                    <ChatEventCards
+                      v-if="message.events?.length"
+                      :events="message.events"
+                      :passengers="passengersFor(index)"
+                      :interactive="index === chat.messages.length - 1 && chat.canSend"
+                      @quick="submit"
+                    />
+                  </div>
+                </article>
+              </template>
+              <p
+                v-if="showWorkingIndicator"
+                class="mb-4 flex items-center gap-2 text-sm text-slate-500"
+                role="status"
               >
-                <div class="grid justify-items-end gap-1">
-                  <span class="text-xs text-slate-500">You</span>
-                  <div
-                    class="max-w-full rounded-xl bg-[#1d4ed8] px-4 py-3 text-sm leading-6
-                     wrap-anywhere whitespace-pre-wrap text-white shadow-sm sm:max-w-[85%]"
-                  >
-                    {{ turn.view.userMessage }}
-                  </div>
-                </div>
-                <div
-                  v-if="turn.view.assistantMessage || turn.view.events.length"
-                  class="grid min-w-0 justify-items-start gap-3"
-                >
-                  <span class="text-xs text-slate-500">Assistant</span>
-                  <div
-                    v-if="turn.view.assistantMessage"
-                    class="max-w-full rounded-xl border border-slate-200 bg-surface px-4 py-3
-                     text-sm leading-6 wrap-anywhere whitespace-pre-wrap text-slate-800 shadow-sm
-                     shadow-slate-900/5 sm:max-w-[85%]"
-                  >
-                    {{ turn.view.assistantMessage }}
-                  </div>
-                  <ChatEventCards
-                    v-if="turn.view.events.length"
-                    :events="turn.view.events"
-                    :passengers="passengersFor(index)"
-                    :interactive="turn.turnId === chat.turns.at(-1)?.turnId && chat.canSend"
-                    @quick="submit"
-                  />
-                </div>
-                <p
-                  v-if="chat.sending && index === chat.turns.length - 1"
-                  class="flex items-center gap-2 text-sm text-slate-500"
-                  role="status"
-                >
-                  <LoaderCircle
-                    :size="16"
-                    class="animate-spin motion-reduce:animate-none"
-                    aria-hidden="true"
-                  />Assistant is working…
-                </p>
-              </article>
+                <LoaderCircle
+                  :size="16"
+                  class="animate-spin motion-reduce:animate-none"
+                  aria-hidden="true"
+                />{{ streamingStatus }}
+              </p>
               <ElAlert
                 v-if="chat.sendError"
                 :title="chat.sendError"
@@ -278,6 +303,15 @@ watch(
             />
           </ElFormItem>
           <ElButton
+            v-if="chat.sending"
+            type="danger"
+            :icon="Square"
+            aria-label="Stop generating"
+            @click="chat.stop()"
+            >Stop
+          </ElButton>
+          <ElButton
+            v-else
             type="primary"
             native-type="submit"
             :icon="Send"
