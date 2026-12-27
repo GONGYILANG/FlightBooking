@@ -337,8 +337,7 @@ onBeforeUnmount(() => {
           </p>
           <div class="my-5 space-y-4 border-y border-slate-200 py-5 text-sm">
             <p class="flex items-center gap-2">
-              <Users :size="18" aria-hidden="true" />{{ passengers }} traveler
-              {{ passengers === 1 ? '' : 's' }}
+              <Users :size="18" aria-hidden="true" />{{ passengers }} traveler{{ passengers === 1 ? '' : 's' }}
             </p>
             <p class="flex items-start gap-2">
               <Armchair :size="18" class="shrink-0" aria-hidden="true" />

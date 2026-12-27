@@ -29,7 +29,7 @@ HTTP API reference for the Node.js backend (`backend/src`).
 | Sessions | `POST` | `/api/sessions` | User |
 | Sessions | `GET` | `/api/sessions` | User |
 | Sessions | `GET` | `/api/sessions/:sessionId` | User |
-| Sessions | `POST` | `/api/sessions/:sessionId/turns` | User |
+| Sessions | `POST` | `/api/sessions/:sessionId/messages` | User |
 | Sessions | `DELETE` | `/api/sessions/:sessionId` | User |
 | Admin | `GET` | `/api/admin/users` | Admin |
 | Admin | `GET` | `/api/admin/users/:userId` | Admin |
@@ -142,7 +142,7 @@ HTTP API reference for the Node.js backend (`backend/src`).
 - `source`: `UI` | `AI`; `status`: `CONFIRMED` | `CANCELLED`.
 - `pricing` is an immutable snapshot from booking creation. `seatNumbers` remains populated after cancellation.
 
-### Session & Turn
+### Session & Message
 
 Session summary:
 
@@ -156,14 +156,30 @@ Session summary:
 }
 ```
 
-Turn object (included in `session.turns[]` and `POST /api/sessions/:sessionId/turns`):
+User message:
 
 ```json
 {
-  "turnId": "16deaf91-c2aa-48a9-b6cd-14d09ba50af9",
+  "id": "66a1b2c3d4e5f67890123501",
   "sequence": 1,
-  "messages": [
-    { "role": "user", "content": "Find flights." },
+  "role": "user",
+  "content": "Find flights.",
+  "createdAt": "2026-09-17T09:55:00.000Z"
+}
+```
+
+Assistant message:
+
+```json
+{
+  "id": "66a1b2c3d4e5f67890123502",
+  "sequence": 2,
+  "role": "assistant",
+  "content": "No flights found.",
+  "events": [
+    { "tool": "search_flights", "result": { "ok": true, "status": 200, "data": { "flights": [] } } }
+  ],
+  "llmMessages": [
     {
       "role": "assistant",
       "content": null,
@@ -174,19 +190,11 @@ Turn object (included in `session.turns[]` and `POST /api/sessions/:sessionId/tu
     { "role": "tool", "tool_call_id": "call-1", "content": "{\"ok\":true,\"status\":200,\"data\":{\"flights\":[]}}" },
     { "role": "assistant", "content": "No flights found." }
   ],
-  "view": {
-    "userMessage": "Find flights.",
-    "assistantMessage": "No flights found.",
-    "events": [
-      { "tool": "search_flights", "result": { "ok": true, "status": 200, "data": { "flights": [] } } }
-    ]
-  },
-  "createdAt": "2026-09-17T09:55:00.000Z",
-  "updatedAt": "2026-09-17T09:55:10.000Z"
+  "createdAt": "2026-09-17T09:55:10.000Z"
 }
 ```
 
-- `view` is derived server-side from `messages` (never submitted by callers). Within a turn, empty `search_airports` results are omitted and duplicate airport IATA codes are deduplicated.
+- `content` and `events` on an `assistant` message are derived server-side from `llmMessages` (never submitted directly). Empty `search_airports` results are omitted and duplicate airport IATA codes within the reply are deduplicated.
 
 ---
 
@@ -384,7 +392,7 @@ Cancels a confirmed booking on a future `SCHEDULED` or `DELAYED` flight and rest
 
 ---
 
-## Sessions & Turns
+## Sessions & Messages
 
 All session endpoints are scoped to the authenticated user and reject unknown body fields.
 
@@ -394,7 +402,7 @@ Creates a conversation session (idempotent for the owner).
 
 - **Request:** `{ "sessionId": "<canonical UUID>" }`
 - **Response (`201` new / `200` existing):** `{ data: { session: SessionSummary }, meta: { alreadyExists: false } }`
-- **Notes:** Initial `title` is `"New conversation"`; saving the first turn (`sequence = 1`) sets `title` to the first 80 characters of the user message.
+- **Notes:** Initial `title` is `"New conversation"`; saving the first `user` message (`sequence = 1`) sets `title` to the first 80 characters of its content, and subsequent messages never alter it.
 - **Errors:** `400 INVALID_REQUEST`, `409 SESSION_ID_CONFLICT` (UUID belongs to another user or is being deleted)
 
 ### `GET /api/sessions`
@@ -405,36 +413,38 @@ Lists all session summaries for the current user, ordered by `lastAccess DESC`.
 
 ### `GET /api/sessions/:sessionId`
 
-Returns a session and all of its turns ordered by `sequence ASC`. Refreshes `lastAccess`.
+Returns a session and all of its messages ordered by `sequence ASC`. Refreshes `lastAccess`.
 
-- **Response (`200`):** `{ data: { session: { ...SessionSummary, turns: Turn[] } } }`
+- **Response (`200`):** `{ data: { session: { ...SessionSummary, messages: Message[] } } }`
 - **Errors:** `400 INVALID_REQUEST`, `404 SESSION_NOT_FOUND`
 
-### `POST /api/sessions/:sessionId/turns`
+### `POST /api/sessions/:sessionId/messages`
 
-Persists one completed conversation turn in a single write.
+Appends a single `user` or `assistant` message to the session.
 
-- **Request:**
+- **User message request:**
+  ```json
+  { "role": "user", "content": "Find flights from PEK to HKG." }
+  ```
+  - `content`: nonblank string, 1–4000 trimmed chars.
+- **Assistant message request:**
   ```json
   {
-    "turnId": "16deaf91-c2aa-48a9-b6cd-14d09ba50af9",
-    "messages": [
-      { "role": "user", "content": "Hello." },
+    "role": "assistant",
+    "llmMessages": [
       { "role": "assistant", "content": "How can I help with your flight?" }
     ]
   }
   ```
-- **Validation rules:**
-  - `turnId`: canonical UUID, unique within the session.
-  - `messages`: array of 1–100 message objects starting with a nonblank `user` message (max 4000 chars), followed only by `assistant` and `tool` messages.
+  - `llmMessages`: array of 1–100 `assistant` and `tool` message objects.
   - Every `tool_calls` entry must have a unique `id`, `type: "function"`, `function.name`, and string `function.arguments`; all tool calls must be answered by matching `tool` messages (containing JSON objects) before the next `assistant` message.
   - The final message must be an `assistant` message with nonblank text and no unanswered `tool_calls`.
-- **Response (`201`):** `{ data: { turn: Turn } }`
-- **Errors:** `400 INVALID_REQUEST`, `404 SESSION_NOT_FOUND`, `409 TURN_ID_CONFLICT`
+- **Response (`201`):** `{ data: { message: Message } }`
+- **Errors:** `400 INVALID_REQUEST`, `404 SESSION_NOT_FOUND`
 
 ### `DELETE /api/sessions/:sessionId`
 
-Permanently deletes the session and all associated turns.
+Permanently deletes the session and all associated messages.
 
 - **Response (`204`):** Empty body (also returned if the session does not exist or belongs to another user).
 
@@ -575,7 +585,6 @@ Updates flight `status`, `priceCents`, or both.
 | 409 | `BOOKING_CUTOFF_PASSED` | Booking window for the flight has closed. |
 | 409 | `BOOKING_NOT_CANCELLABLE` | Booking cannot be cancelled in its current state. |
 | 409 | `SESSION_ID_CONFLICT` | Session UUID is unavailable (owned by another user or being deleted). |
-| 409 | `TURN_ID_CONFLICT` | Turn UUID already exists in this session. |
 | 409 | `INVALID_STATUS_TRANSITION` | Disallowed flight status transition. |
 | 409 | `FLIGHT_PRICE_NOT_EDITABLE` | Flight status does not allow price changes. |
 | 409 | `FLIGHT_SCHEDULE_NOT_EDITABLE` | Flight status does not allow schedule changes. |
